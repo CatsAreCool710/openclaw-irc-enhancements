@@ -1,0 +1,43 @@
+// Example settings for ~/.openclaw/openclaw.json (JSON5). Merge into your existing file,
+// or set the pieces with `openclaw config set ... --strict-json`.
+{
+  plugins: {
+    entries: {
+      "irc-followup": {
+        enabled: true,
+        hooks: { allowConversationAccess: true },
+        config: {
+          nick: "Echo",
+          ignoredNicks: ["spambot", "otherbot"],
+          // Full nick!user@host masks. Anyone can take a bare nick.
+          ownerMasks: ["alice!alice@example.org"],
+          followupSeconds: 120,
+          followupMax: 4,
+          bufferLines: 15,
+          interruptSeconds: 0,
+          aliases: {
+            alice: ["Ally"],
+            carol: ["Caro"],
+          },
+        },
+      },
+    },
+  },
+  channels: {
+    irc: {
+      // ...your server, nick and channels...
+      groups: {
+        "#yourchannel": {
+          // The plugin does the mention gating, so OpenClaw's own gate must be off.
+          requireMention: false,
+          allowFrom: ["*"],
+        },
+      },
+    },
+  },
+  commands: {
+    // Lets owners run chat commands like /new in the channel.
+    allowFrom: { irc: ["alice!alice@example.org"] },
+    ownerAllowFrom: ["irc:alice!alice@example.org"],
+  },
+}

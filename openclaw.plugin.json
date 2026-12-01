@@ -1,0 +1,25 @@
+{
+  "id": "irc-followup",
+  "name": "IRC Follow-up",
+  "description": "IRC conversation gate for OpenClaw bots: nick at the start or end of a line, follow-up windows, ignore list, missed-line context, and reply cleanup.",
+  "activation": { "onStartup": true },
+  "configSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+      "nick": { "type": "string" },
+      "ignoredNicks": { "type": "array", "items": { "type": "string" } },
+      "ownerMasks": { "type": "array", "items": { "type": "string" } },
+      "followupSeconds": { "type": "number", "minimum": 0 },
+      "followupMax": { "type": "integer", "minimum": 0 },
+      "interruptSeconds": { "type": "number", "minimum": 0 },
+      "bufferLines": { "type": "integer", "minimum": 0 },
+      "aliases": {
+        "type": "object",
+        "additionalProperties": { "type": "array", "items": { "type": "string" } }
+      },
+      "sanitize": { "type": "boolean" },
+      "garbledReply": { "type": "string" }
+    }
+  }
+}
