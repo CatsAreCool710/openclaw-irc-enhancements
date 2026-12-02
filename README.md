@@ -92,7 +92,7 @@ Options:
 For every line in a managed IRC channel:
 
 1. Lines from ignored nicks are dropped.
-2. A `/command` passes only if it's bare (`/new`, not `Echo: /new`) and comes from an owner mask.
+2. A `/command` passes only if it's bare (`/new`, not `Echo: /new`) and comes from an owner mask. Commands aren't conversation, so they close that person's follow-up window rather than opening one.
 3. If the bot's nick starts or ends the line, it passes, and that person's follow-up window opens with a count of 0.
 4. Otherwise it passes as a follow-up only if the person's window is open, they're under the cap, and the line isn't aimed at someone else. "Aimed at someone else" means it opens with another nick (`dave: ...`), opens or ends with `, name`, or names someone right after a greeting or thanks (`thanks dave`, `hey carol`). A plain mention (`you seem to love carol`) still reaches the bot.
 5. Anything else is held back and kept in the missed-lines buffer.

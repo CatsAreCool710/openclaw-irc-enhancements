@@ -88,6 +88,11 @@ console.log("owner commands");
 g = new IrcFollowupGate(cfg);
 ok(send(g, "alice", "/new").pass, "owner's bare /new passes");
 ok(!send(g, "bob", "/new").pass, "a stranger's /new is dropped");
+reply(g, "New session started.");
+ok(!send(g, "alice", "there you go, anyone can answer now").pass, "/new and its reply don't open a follow-up window");
+send(g, "alice", "Echo: hi");
+send(g, "alice", "/new");
+ok(!send(g, "alice", "explaining to the channel").pass, "/new closes an already-open window");
 ok(!new IrcFollowupGate(cfg).inbound({ nick: "alice", senderId: "alice!evil@elsewhere", chan: "#c", text: "/config", now: 1 }).pass,
   "the owner's nick from a different mask is dropped");
 

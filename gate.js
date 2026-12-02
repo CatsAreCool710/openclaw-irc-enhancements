@@ -76,7 +76,10 @@ export class IrcFollowupGate {
     // Slash commands: owners only, and only bare ("/new"); everyone else's are dropped.
     if (body.trimStart().startsWith("/")) {
       if (this.isOwner(senderId)) {
-        this.followup.set(n, { t: now, n: 0 });
+        // A command isn't conversation: close their follow-up window, and make sure the
+        // command's own reply ("New session started.") doesn't reopen it.
+        this.followup.delete(n);
+        if (this.lastSpeaker.get(c) === n) this.lastSpeaker.delete(c);
         return { pass: true, direct: true, reason: "owner command", logged: true };
       }
       this.#remember(c, n, raw, now);

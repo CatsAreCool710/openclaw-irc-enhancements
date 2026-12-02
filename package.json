@@ -1,6 +1,6 @@
 {
   "name": "irc-followup",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "IRC conversation gate for OpenClaw bots: nick at the start or end of a line, follow-up windows, ignore list, missed-line context, and reply cleanup.",
   "type": "module",
   "license": "MIT",
