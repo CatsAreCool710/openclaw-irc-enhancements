@@ -1,5 +1,5 @@
 // Run with: node test/gate.test.mjs
-import { IrcFollowupGate, sanitizeReply, DEFAULTS } from "../gate.js";
+import { IrcFollowupGate, sanitizeReply, DEFAULTS } from "../lib/gate.js";
 
 const ALICE = "alice!alice@example.org";
 const CAROL = "carol!carol@example.net";
@@ -35,6 +35,14 @@ console.log("ignore list");
 let g = new IrcFollowupGate(cfg);
 ok(!send(g, "spambot", "Echo: hi").pass, "ignored nick naming the bot is dropped");
 ok(!send(g, "otherbot", "Echo hello").pass, "second ignored nick is dropped");
+const gp = new IrcFollowupGate({ ...cfg, ignoredNicks: ["relay*", "/^spam\\d+$/", "bot?", "a.b"] });
+ok(["relay123", "RELAY", "relay_"].every((n) => gp.isIgnored(n)), "glob relay* matches its variants, any case");
+ok(!gp.isIgnored("rela") && !gp.isIgnored("xrelay"), "globs are anchored");
+ok(gp.isIgnored("spam42") && !gp.isIgnored("spamx"), "/regex/ entries");
+ok(gp.isIgnored("bots") && !gp.isIgnored("botss"), "? matches one character");
+ok(gp.isIgnored("a.b") && !gp.isIgnored("axb"), "plain dots stay literal");
+ok(!send(gp, "relay9", "Echo: hi").pass, "pattern-ignored nick dropped even when naming the bot");
+ok(gp.ignoreList().join(",") === "a.b,relay*,/^spam\\d+$/,bot?", "ignore list reports patterns as written");
 
 console.log("follow-up window and cap");
 g = new IrcFollowupGate(cfg);
@@ -83,6 +91,18 @@ for (const [line, want] of [
   send(g, "alice", "Echo, hi"); reply(g, "Hey Ally.");
   ok(send(g, "alice", line).pass === want, `${JSON.stringify(line)} -> ${want ? "bot" : "them"}`);
 }
+
+console.log("sentence openers aren't nicks");
+g = new IrcFollowupGate(cfg);
+send(g, "carol", "hi all");
+send(g, "dave", "Echo: what's a netsplit?");
+reply(g, "When IRC servers lose touch with each other, dave.");
+ok(send(g, "dave", "Wow, not bad :)").pass, "\"Wow, not bad\" is a follow-up, not addressed to someone called Wow");
+ok(send(g, "dave", "Well, that was quick").pass, "\"Well,\" opener passes");
+ok(send(g, "dave", "Note: it also does braille").pass, "\"Note:\" is an interjection, not a nick");
+ok(!send(g, "dave", "carol, did you see that?").pass, "known nick with a comma is still addressed to them");
+send(g, "dave", "Echo: one more thing"); // turning to carol closed his window; naming the bot reopens it
+ok(!send(g, "dave", "zed: you around?").pass, "unknown nick with a colon still counts as addressed");
 
 console.log("owner commands");
 g = new IrcFollowupGate(cfg);

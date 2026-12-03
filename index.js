@@ -1,58 +1,529 @@
-// openclaw-irc-followup: a conversation gate for OpenClaw IRC bots.
-// The bot answers when its nick starts or ends a line, keeps listening to the same person for a
-// few follow-up lines, ignores listed nicks, sees the channel lines it missed as background,
-// and has its replies cleaned up for IRC and screen readers. IRC only; other channels are untouched.
+// openclaw-irc-enhancements: makes an OpenClaw IRC bot good company in a channel.
+//  - Conversation gate: answers when its nick starts or ends a line, follow-up windows, lines aimed
+//    at others left alone, missed-line context, ignore list (wildcards), reply cleanup, no
+//    duplicate or replaced replies.
+//  - Channel log: seen, search, catch-up, tell, quote book, karma, stats.
+//  - Helper nick on its own connection: reminders, birthdays, owner reports, and (when it stays
+//    connected) presence: who's here, ops, topic, nick changes, kicks, welcomes.
+//  - Flood and loop protection, quiet modes and quiet hours, privacy opt-out and "forget me",
+//    per-channel instructions, optional Honcho identity mapping.
+// Every part can be switched off. IRC only; other OpenClaw channels are untouched.
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
-import { IrcFollowupGate, sanitizeReply } from "./gate.js";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFile } from "node:child_process";
+import { IrcFollowupGate, sanitizeReply } from "./lib/gate.js";
+import { ChannelLog } from "./lib/chanlog.js";
+import { Reminders } from "./lib/reminders.js";
+import { Birthdays } from "./lib/birthdays.js";
+import { Ops } from "./lib/ops.js";
+import { PeerSync } from "./lib/peers.js";
+import { HonchoMemory } from "./lib/honcho.js";
+import { sendIrcOnce } from "./lib/ircsend.js";
+import { IrcClient } from "./lib/ircclient.js";
+import { Presence } from "./lib/presence.js";
+import { Guard } from "./lib/guard.js";
+import { Quiet } from "./lib/quiet.js";
+import { Privacy, POLICY } from "./lib/privacy.js";
+import { PersonZones, localTime } from "./lib/zones.js";
+import { MoreBuffer } from "./lib/more.js";
+import { chanFor, isOwner as ownerOf, IRC_FOLLOWUP_PASS as PASS, HELPER_SEND } from "./lib/util.js";
 
-const PLUGIN_ID = "irc-followup";
+export { PASS };
+const ID = "irc-enhancements";
+// chat-links (or any plugin) tells us what a shared link is, for link history.
+const LINK_TITLE = Symbol.for("openclaw.irc-enhancements.linkTitle");
+// Keep the helper in a channel while another plugin needs it (a game): { stay, touch, leave, held }.
+const HELPER_STAY = Symbol.for("openclaw.irc-enhancements.helperStay");
+const HELPER_CLIENT = Symbol.for("openclaw.irc-enhancements.helperClient");
+// Lines the helper posts to start a bot turn for another plugin: Map token -> { note, for, id, expires }.
+const HELPER_TRIGGERS = Symbol.for("openclaw.irc-enhancements.helperTriggers");
+// Plugins that fix the bot's outgoing text before cleanup: Map id -> ({ chan, to, text }) => text | undefined.
+const OUTGOING_FIXERS = Symbol.for("openclaw.irc-enhancements.outgoing");
 const CHANNEL = "irc";
 const nickOf = (senderId) => String(senderId ?? "").split("!")[0];
 const chanOf = (v) => {
   const m = String(v ?? "").match(/[#&][^\s,:]+/);
   return m ? m[0] : "";
 };
-
-function botNickFromHost(api) {
-  try {
-    const cfg = api.runtime?.config?.current?.() ?? api.config;
-    return cfg?.channels?.irc?.nick || "";
-  } catch {
-    return "";
-  }
-}
+const low = (s) => String(s ?? "").toLowerCase();
 
 export default definePluginEntry({
-  id: PLUGIN_ID,
-  name: "IRC Follow-up",
-  description: "IRC conversation gate: nick at start/end of a line, follow-up windows, ignore list, missed-line context, reply cleanup.",
+  id: ID,
+  name: "IRC Enhancements",
+  description: "IRC conversation gate, channel log, helper nick (reminders, presence, reports), flood and loop protection, quiet modes, privacy and per-channel instructions.",
   register(api) {
     const log = api.logger ?? console;
-    const conf = { ...(api.pluginConfig ?? {}) };
-    if (!conf.nick) conf.nick = botNickFromHost(api);
-    const gate = new IrcFollowupGate(conf);
-    const nick = gate.cfg.nick;
-    const pending = new Map(); // sessionKey -> [{ nick, followup, chan }]
+    const cfg = { ...(api.pluginConfig ?? {}) };
+    const ircConf = () => api.runtime?.config?.current?.()?.channels?.irc ?? {};
+    if (!cfg.nick) cfg.nick = ircConf().nick || "";
+    const nick = cfg.nick;
+    const dir = cfg.dataDir || path.join(os.homedir(), ".openclaw", "plugin-data", ID);
+    const tz = cfg.timeZone || "UTC";
+    const owners = cfg.ownerMasks ?? [];
+    const chanCfg = (chan) => cfg.channels?.[low(chan)] ?? cfg.channels?.[chan] ?? {};
+    const on = (chan, feature, dflt = true) => (chanCfg(chan)[feature] ?? cfg.features?.[feature] ?? dflt) !== false;
+    const isOwnerMask = (senderId) => owners.map(low).includes(low(senderId));
+
+    // ---------- gate ----------
+    const gate = new IrcFollowupGate(cfg);
+    // Conversations in progress survive a plugin reload (a config change or an update): the gate's
+    // live state is kept on globalThis and picked up by the new instance.
+    const GATE_STATE = Symbol.for("openclaw.irc-enhancements.gateState");
+    const kept = globalThis[GATE_STATE];
+    for (const k of ["followup", "unseen", "lastSpeaker", "roster", "buffer", "lastReplyAt"]) if (kept?.[k] instanceof Map) gate[k] = kept[k];
+    globalThis[GATE_STATE] = { followup: gate.followup, unseen: gate.unseen, lastSpeaker: gate.lastSpeaker, roster: gate.roster, buffer: gate.buffer, lastReplyAt: gate.lastReplyAt };
+    if (nick) gate.addIgnore(`${nick}_*`); // our own fallback nicks from OpenClaw's second connection
+    const pending = new Map(); // sessionKey -> [{ nick, followup, chan, note }]
     const runs = new Map(); // runId -> { followupNicks }
+    const lastAsker = new Map(); // chan -> nick the bot is replying to
+    if (!nick) log.warn?.(`${ID}: no bot nick configured (set config.nick or channels.irc.nick); passing every line through`);
 
-    if (!nick) log.warn?.(`${PLUGIN_ID}: no bot nick configured (set config.nick or channels.irc.nick); passing every line through`);
+    // ---------- parts ----------
+    const logOn = cfg.log?.enabled !== false;
+    const chanlog = logOn ? new ChannelLog({ dir: path.join(dir, "log"), logDays: cfg.log?.days ?? 30, timeZone: tz }) : null;
+    const guard = cfg.guard?.enabled === false ? null : new Guard({
+      perPersonPerMinute: cfg.guard?.perPersonPerMinute ?? 6, perChannelPerMinute: cfg.guard?.perChannelPerMinute ?? 15,
+      loopTurns: cfg.guard?.loopTurns ?? 4, loopFastMs: (cfg.guard?.loopFastSeconds ?? 5) * 1000, loopBlockMinutes: cfg.guard?.loopBlockMinutes ?? 30 });
+    const quiet = new Quiet({ file: path.join(dir, "quiet.json"), quietHours: Object.fromEntries(Object.entries(cfg.channels ?? {})
+      .filter(([, v]) => v?.quietHours).map(([k, v]) => [low(k), { timeZone: tz, ...v.quietHours }])) });
+    const privacy = cfg.privacy?.enabled === false ? null : new Privacy({ file: path.join(dir, "privacy.json") });
+    const optedOut = (n) => Boolean(privacy?.isOptedOut(n));
+    if (chanlog) globalThis[LINK_TITLE] = (url, title) => chanlog.setTitle(url, title);
+    const zones = cfg.timeZones === false ? null : new PersonZones({ file: path.join(dir, "timezones.json") });
+    const zoneOf = (n) => zones?.get(n) || "";
+    const more = cfg.longReplies?.enabled === false ? null
+      : new MoreBuffer({ maxChars: cfg.longReplies?.maxChars ?? 650, keepMinutes: cfg.longReplies?.keepMinutes ?? 15 });
+    const peers = cfg.honcho?.enabled ? new PeerSync({ file: cfg.honcho.peersFile || path.join(os.homedir(), ".honcho", "openclaw-peers.json"), ownerMasks: owners }) : null;
+    // Honcho's address and workspace default to the openclaw-honcho plugin's own settings.
+    const honchoMem = (() => {
+      if (!peers || cfg.honcho?.forgetFacts === false) return null;
+      const hp = api.runtime?.config?.current?.()?.plugins?.entries?.["openclaw-honcho"]?.config ?? {};
+      let apiKey = hp.apiKey;
+      if (!apiKey && cfg.honcho?.apiKeyFile) try { apiKey = fs.readFileSync(String(cfg.honcho.apiKeyFile).replace(/^~(?=[/]|$)/, os.homedir()), "utf8").trim(); } catch {}
+      return new HonchoMemory({ url: cfg.honcho?.url || hp.baseUrl || "http://127.0.0.1:8000", workspace: cfg.honcho?.workspace || hp.workspaceId || "openclaw", apiKey });
+    })();
+    const deliveries = new Map(); // chan -> [{ nick, tells }]
+    const timers = Symbol.for(`openclaw.${ID}.timers`);
+    for (const t of globalThis[timers] ?? []) clearInterval(t);
+    globalThis[timers] = [];
+    const every = (ms, fn) => { const t = setInterval(() => { try { fn(); } catch (e) { log.warn?.(`${ID}: ${e}`); } }, ms); t.unref?.(); globalThis[timers].push(t); };
+    if (chanlog) every(6 * 3_600_000, () => chanlog.prune());
 
-    api.on("before_dispatch", (event, ctx) => {
-      const channel = event.channel ?? ctx?.channelId;
-      if (channel !== CHANNEL || !event.isGroup) return;
+    // ---------- helper nick ----------
+    const H = cfg.helper ?? {};
+    const BOT_MODE = String(cfg.botMode ?? "+B").replace(/[\s\0]+/g, "");
+    const helperMode = H.mode || (H.nick ? "visit" : "off"); // off | visit | linger | always
+    const helperNick = H.nick || "helper";
+    if (helperMode !== "off") gate.addIgnore(helperNick), gate.addIgnore(`${helperNick}_*`);
+    const helperChans = () => (H.channels?.length ? H.channels : ircConf().channels ?? []).map(String);
+    const nsPass = (() => { try { return H.nickservPasswordFile ? fs.readFileSync(String(H.nickservPasswordFile).replace(/^~(?=[/]|$)/, os.homedir()), "utf8").trim() : undefined; } catch { return undefined; } })();
+    const presence = new Presence({ file: path.join(dir, "presence.json") });
+    let client = null, idleTimer = null;
+    // A plugin reload must not leave the previous helper connection running.
+    try { globalThis[HELPER_CLIENT]?.stop?.("be right back"); } catch {}
+    globalThis[HELPER_CLIENT] = null;
+    const startClient = (chans) => {
+      const c = ircConf();
+      if (!client) {
+        client = new IrcClient({ host: H.host || c.host, port: H.port || c.port, tls: (H.tls ?? c.tls) !== false, nick: helperNick,
+          username: "helper", realname: `${nick || "bot"}'s helper`, nickservPassword: nsPass, channels: chans, userModes: BOT_MODE });
+        wirePresence(client);
+        client.start();
+        globalThis[HELPER_CLIENT] = client;
+      } else for (const ch of chans) client.join(ch);
+      return client;
+    };
+    const stopClient = (reason) => {
+      if (!client) return;
+      client.stop(reason);
+      client = null;
+      globalThis[HELPER_CLIENT] = null;
+      presence.reset();
+    };
+    // Other plugins can keep the helper in a channel for a while (a game in progress), and let it go
+    // when they're done. In visit and linger modes it leaves as soon as nothing holds it.
+    const holds = new Map(); // id -> { chan, t }
+    const releaseIfFree = (reason) => {
+      if (holds.size || helperMode === "always") return;
+      if (helperMode === "visit") stopClient(reason);
+      else if (helperMode === "linger") {
+        clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => stopClient("bye for now"), (H.lingerMinutes ?? 10) * 60_000);
+        idleTimer.unref?.();
+      }
+    };
+    globalThis[HELPER_STAY] = {
+      stay: async (id, chan) => {
+        holds.set(id, { chan, t: Date.now() });
+        // the bot sends for itself in its own channels: nobody else needs to come in
+        if (sendAsBot && liveBot() && botChannels().includes(low(chan))) return;
+        if (helperMode === "off") { holds.delete(id); throw new Error("the helper nick is off (helper.mode)"); }
+        clearTimeout(idleTimer);
+        const cl = startClient([chan]);
+        await waitReady(cl, [chan]);
+      },
+      touch: (id) => { const h = holds.get(id); if (h) h.t = Date.now(); },
+      leave: (id, reason = "bye") => { if (holds.delete(id)) { log.info?.(`${ID}: helper released by ${id}`); releaseIfFree(reason); } },
+      held: (id) => holds.has(id),
+    };
+    const waitReady = (cl, chans, ms = 20_000) => new Promise((resolve, reject) => {
+      const t0 = Date.now();
+      const tick = setInterval(() => {
+        if (cl.registered && chans.every((ch) => cl.inChannel(ch))) { clearInterval(tick); resolve(); }
+        else if (Date.now() - t0 > ms) { clearInterval(tick); reject(new Error("helper couldn't connect or join in time")); }
+      }, 200);
+    });
+    // ---------- sending as the bot itself ----------
+    // With the local IRC live-send patch (scripts/irc-live-send.mjs), the bot's own live connection
+    // has a raw line sender, so reminders, reports, game tiles and the like come from the bot's
+    // nick, with NOTICEs and colors intact. The helper nick is the fallback (and the only way to
+    // reach owners while the bot itself is disconnected). helper.sendAs: "helper" turns this off.
+    const sendAsBot = H.sendAs !== "helper";
+    const liveBot = () => {
+      const reg = globalThis[Symbol.for("openclaw.irc.liveClients")];
+      const c = reg?.get(cfg.accountId || "default") ?? (reg?.size === 1 ? [...reg.values()][0] : null);
+      return c && typeof c.__sendLine === "function" && c.isReady?.() ? c : null;
+    };
+    // Mark the bot's own live connection as a bot (user mode +B by default) once per connection:
+    // checked now and every 15s, so a reconnect gets it again. A plugin reload sets it once more,
+    // which is harmless.
+    const moded = new WeakSet();
+    const markBot = () => {
+      const c = liveBot();
+      if (!BOT_MODE || !c || moded.has(c)) return;
+      moded.add(c);
+      const me = String(c.nick ?? c.currentNick ?? c.getNick?.() ?? ircConf().nick ?? "").replace(/[\s\0]+/g, "");
+      if (!me) return;
+      try { c.__sendLine(`MODE ${me} ${BOT_MODE}`); log.info?.(`${ID}: set ${BOT_MODE} on ${me}`); }
+      catch (e) { moded.delete(c); log.warn?.(`${ID}: couldn't set ${BOT_MODE}: ${e.message}`); }
+    };
+    const MARK_TIMER = Symbol.for("openclaw.irc-enhancements.botModeTimer");
+    clearInterval(globalThis[MARK_TIMER]); // a reload replaces the previous watcher
+    globalThis[MARK_TIMER] = null;
+    if (BOT_MODE) {
+      setTimeout(markBot, 2000).unref?.();
+      globalThis[MARK_TIMER] = setInterval(markBot, 15_000);
+      globalThis[MARK_TIMER].unref?.();
+    }
+    const botChannels = () => (ircConf().channels ?? []).map(low);
+    // can the bot itself deliver all of these? (channels must be ones it sits in)
+    const botCanSend = (messages) => sendAsBot && liveBot() && messages.every((m) => !/^[#&]/.test(m.to) || botChannels().includes(low(m.to)));
+    // a gentle pace on the shared connection: 4 lines at once, then one every 700ms
+    const botQueue = [];
+    let botTokens = 4, botTimer = null;
+    const pumpBot = () => {
+      const bot = liveBot();
+      while (bot && botTokens > 0 && botQueue.length) { try { bot.__sendLine(botQueue.shift()); } catch (e) { log.warn?.(`${ID}: send as bot failed: ${e.message}`); } botTokens--; }
+      if (!botTimer && (botQueue.length || botTokens < 4)) {
+        botTimer = setInterval(() => {
+          botTokens = Math.min(4, botTokens + 1);
+          const b = liveBot();
+          while (b && botTokens > 0 && botQueue.length) { try { b.__sendLine(botQueue.shift()); } catch (e) { log.warn?.(`${ID}: send as bot failed: ${e.message}`); } botTokens--; }
+          if (!botQueue.length && botTokens >= 4) { clearInterval(botTimer); botTimer = null; }
+        }, 700);
+        botTimer.unref?.();
+      }
+    };
+    const botSend = (messages) => {
+      for (const m of messages) {
+        const text = String(m.text ?? "").replace(/[\r\n\0]+/g, " ").trim();
+        const to = String(m.to ?? "").replace(/[\s\0]+/g, "");
+        if (!text || !to) continue;
+        for (let i = 0; i < text.length; i += 400) botQueue.push(`${m.notice ? "NOTICE" : "PRIVMSG"} ${to} :${text.slice(i, i + 400)}`);
+      }
+      pumpBot();
+    };
+
+    // What was sent outside the bot's own turns (reminders, greetings, poll results) is recorded
+    // where the bot will see it: channel lines in the channel log, and, for messages marked
+    // `remember`, a note in the channel's conversation for its next turn ("you sent this").
+    // Otherwise it has no idea it said anything ("your reminder is still on its way").
+    const sessionByChan = new Map(); // chan -> the conversation's session key (seen on inbound lines)
+    const plain = (s) => String(s ?? "").replace(/\u0003\d{0,2}(?:,\d{1,2})?|[\u0000-\u001f]/g, "").replace(/\s+/g, " ").trim();
+    function noteSent(messages) {
+      for (const m of messages) {
+        const isChan = /^[#&]/.test(String(m.to));
+        const text = plain(m.text).slice(0, 400);
+        if (!text) continue;
+        if (isChan && chanlog && on(m.to, "log")) chanlog.add({ chan: m.to, nick: nick || "bot", text });
+        if (!m.remember) continue;
+        const home = isChan ? m.to : (H.defaultChannel || (ircConf().channels ?? [])[0] || "");
+        // learned from inbound lines; until one arrives (just after a restart), the usual group session name
+        const sessionKey = sessionByChan.get(low(home)) || (home ? `agent:${cfg.agentId || "main"}:irc:group:${low(home)}` : "");
+        if (!sessionKey) continue;
+        const what = isChan ? `You just said this in ${m.to}` : `You just sent ${m.to} a private ${m.notice ? "notice" : "message"}`;
+        try { api.runtime?.system?.enqueueSystemEvent?.(`[sent by you] ${what}: "${text}"`, { sessionKey }); }
+        catch (e) { log.warn?.(`${ID}: couldn't note a sent message for the bot: ${e?.message ?? e}`); }
+      }
+    }
+
+    // Send for a plugin: messages [{ to, text, notice, remember }]. As the bot when it can, else the helper.
+    const helperSend = async (messages) => {
+      await sendForPlugin(messages);
+      noteSent(messages);
+    };
+    const sendForPlugin = async (messages) => {
+      if (botCanSend(messages)) { botSend(messages); return log.info?.(`${ID}: sent ${messages.length} message(s) as ${nick || "the bot"}`); }
+      if (helperMode === "off") throw new Error("the helper nick is off (helper.mode) and the bot can't send this itself");
+      const c = ircConf();
+      if (helperMode === "visit" && !client) {
+        const r = await sendIrcOnce({ host: H.host || c.host, port: H.port || c.port, tls: (H.tls ?? c.tls) !== false, nick: helperNick, username: "helper", realname: `${nick || "bot"}'s helper`, userModes: BOT_MODE, messages });
+        return log.info?.(`${ID}: helper sent ${r.sent} message(s) as ${r.nick}`);
+      }
+      const chans = [...new Set(messages.map((m) => m.to).filter((t) => /^[#&]/.test(t)))];
+      const cl = startClient(chans);
+      await waitReady(cl, chans);
+      for (const m of messages) cl.say(m.to, m.text, { notice: m.notice === true });
+      if (helperMode === "linger" && !holds.size) releaseIfFree();
+    };
+    globalThis[HELPER_SEND] = helperSend; // other plugins (poll results...) can speak through the helper
+    const report = (text) => { if ((cfg.reportTo ?? []).length && helperMode !== "off") helperSend(cfg.reportTo.map((to) => ({ to, text }))).catch(() => {}); };
+
+    // Presence (needs the helper in the channel: mode "always", or while lingering).
+    const absentSince = new Map();
+    const welcomed = new Map();
+    function wirePresence(cl) {
+      cl.on("names", (e) => presence.names(e.chan, e.list));
+      cl.on("topic", (e) => presence.topic(e));
+      cl.on("mode", (e) => presence.mode(e));
+      cl.on("join", (e) => {
+        presence.join(e);
+        if (e.self || low(e.nick) === low(nick) || gate.isIgnored(e.nick)) return;
+        const w = chanCfg(e.chan).welcome;
+        const key = `${low(e.chan)}\u0000${low(e.nick)}`;
+        if (w && Date.now() - (welcomed.get(key) ?? 0) > 86_400_000) {
+          welcomed.set(key, Date.now());
+          cl.say(e.chan, String(w === true ? `Welcome, {nick}!` : w).replace(/\{nick\}/g, e.nick));
+        }
+      });
+      cl.on("part", (e) => presence.part(e));
+      cl.on("quit", (e) => presence.quit(e));
+      cl.on("nick", (e) => {
+        presence.nick(e);
+        gate.renameNick(e.old, e.new);
+        if (peers && e.user && e.host && !optedOut(e.new)) try { peers.ensure([`${e.new}!${e.user}@${e.host}`]); } catch {}
+      });
+      cl.on("kick", (e) => {
+        presence.kick(e);
+        if (low(e.nick) === low(nick)) {
+          report(`${nick} was kicked from ${e.chan} by ${e.by}${e.reason ? ` (${e.reason})` : ""}.${cfg.kickRecovery?.rejoin ? " Reconnecting it." : ""}`);
+          if (cfg.kickRecovery?.rejoin) setTimeout(restartIrc, 20_000);
+        }
+      });
+      cl.on("disconnected", () => presence.reset());
+      cl.on("error", (e) => log.warn?.(`${ID}: helper connection: ${e.message ?? e}`));
+      cl.on("message", (e) => { if (e.private) privateCommand(e).catch((err) => log.warn?.(`${ID}: private command failed: ${err}`)); });
+    }
+    // OpenClaw has no rejoin; a change under channels.irc restarts its IRC connection.
+    const ocBin = cfg.openclawBin || (fs.existsSync(path.join(os.homedir(), ".local", "bin", "openclaw")) ? path.join(os.homedir(), ".local", "bin", "openclaw") : "openclaw");
+    function restartIrc() {
+      execFile(ocBin, ["config", "set", "channels.irc.name", `IRC ${new Date().toISOString().slice(0, 19)}`], { timeout: 60_000 },
+        (err) => log.info?.(`${ID}: IRC reconnect ${err ? `failed: ${err.message}` : "requested"}`));
+    }
+    if (helperMode === "always") {
+      startClient(helperChans());
+      every(30_000, () => {
+        // Is the bot itself in each channel the helper is in?
+        if (!client?.registered || !nick) return;
+        for (const ch of helperChans()) {
+          if (!client.inChannel(ch)) continue;
+          if (presence.isHere(ch, nick)) { if (absentSince.get(low(ch)) === "alerted") report(`${nick} is back in ${ch}.`); absentSince.delete(low(ch)); continue; }
+          const since = absentSince.get(low(ch));
+          if (!since) absentSince.set(low(ch), Date.now());
+          else if (since !== "alerted" && Date.now() - since > (cfg.kickRecovery?.absentMinutes ?? 3) * 60_000) {
+            absentSince.set(low(ch), "alerted");
+            report(`${nick} isn't in ${ch} (for ${cfg.kickRecovery?.absentMinutes ?? 3}+ minutes).${cfg.kickRecovery?.rejoin ? " Reconnecting it." : ""}`);
+            if (cfg.kickRecovery?.rejoin) restartIrc();
+          }
+        }
+      });
+      every(60_000, () => { if (presence.dirty) { presence.dirty = false; presence.save(); } });
+    }
+
+    // Private messages to the helper: privacy commands anyone can use without the bot.
+    async function privateCommand(e) {
+      const t = low(e.text).trim().replace(/[.!?]+$/, "");
+      const say = (text) => client?.say(e.nick, text, { notice: true });
+      if (!privacy) return say("Privacy controls are off here.");
+      if (/^(privacy|help|what do you keep)/.test(t)) return say(POLICY(cfg.log?.days ?? 30));
+      const sender = `${e.nick}!${e.user}@${e.host}`;
+      if (/^(don'?t|do not) (log|remember) me|^opt ?out|^forget me/.test(t) && !mayForget(e.nick, sender)) return say("That nick belongs to an owner; only they can do that, from their own connection.");
+      if (/^(don'?t|do not) (log|remember) me|^opt ?out/.test(t)) { privacy.optOut(e.nick); const done = await forgetAll(e.nick); return say(`Done: I won't log or remember you, and I've cleared ${done.join("; ") || "nothing"}.`); }
+      if (/^(log|remember) me( again)?|^opt ?in/.test(t)) { privacy.optIn(e.nick); return say("Okay, normal logging again."); }
+      if (/^forget me/.test(t)) { const done = await forgetAll(e.nick); return say(`Cleared ${done.join("; ") || "nothing (I had nothing)"}.`); }
+      return say(`I'm ${nick || "the bot"}'s helper. Private commands: privacy, don't log me, log me again, forget me.`);
+    }
+
+    // ---------- reminders, birthdays, reports (through the helper) ----------
+    const reminders = helperMode === "off" ? null : new Reminders({ file: path.join(dir, "reminders.json"), channel: H.defaultChannel || "", timeZone: tz, botNick: sendAsBot ? "I" : helperNick,
+      send: helperSend, maxPerPerson: H.maxRemindersPerPerson ?? 3, maxDays: H.maxReminderDays ?? 7 });
+    const birthdays = helperMode === "off" ? null : new Birthdays({ file: path.join(dir, "birthdays.json"), defaultZone: tz, defaultChan: H.defaultChannel || "", hour: H.birthdayHour ?? 9 });
+    const ops = new Ops({
+      file: path.join(dir, "ops.json"), reportTo: cfg.reportTo ?? [], send: (m) => helperSend(m), timeZone: tz, botNick: nick || "The bot",
+      downAlertMs: (cfg.reports?.disconnectAlertMinutes ?? 5) * 60_000, reportHour: cfg.reports?.hour ?? 9,
+      status: () => new Promise((resolve, reject) => execFile(ocBin, ["channels", "status", "--json"], { timeout: 30_000, maxBuffer: 4 * 1024 * 1024 }, (err, out) => {
+        if (err && !out) return reject(err);
+        try { resolve({ connected: JSON.parse(String(out).slice(String(out).indexOf("{")))?.channels?.irc?.connected }); } catch (x) { reject(x); }
+      })),
+      usage: async () => {
+        const key = process.env.OPENROUTER_API_KEY;
+        if (!key || cfg.reports?.spend === false) return null;
+        const res = await fetch("https://openrouter.ai/api/v1/key", { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(15_000) });
+        return res.ok ? (await res.json())?.data : null;
+      },
+    });
+    let ticks = 0;
+    if (helperMode !== "off") every(15_000, async () => {
+      ticks++;
+      // a hold nobody refreshed in a while (a game abandoned mid-way) lets the helper go
+      for (const [id, h] of holds) if (Date.now() - h.t > (H.holdMinutes ?? 40) * 60_000) { holds.delete(id); log.info?.(`${ID}: helper hold ${id} expired`); releaseIfFree("bye for now"); }
+      reminders.tick().catch((e) => log.warn?.(`${ID}: reminder tick failed: ${e}`));
+      const greet = birthdays.due().filter((b) => b.chan && on(b.chan, "birthdays") && !optedOut(b.nick));
+      if (greet.length) helperSend(greet.map((b) => ({ to: b.chan, text: b.text, remember: true }))).catch((e) => log.warn?.(`${ID}: birthday greeting failed: ${e}`));
+      if (ticks % 8 === 0 && (cfg.reportTo ?? []).length) {
+        if (cfg.reports?.disconnects !== false) ops.checkConnection().catch(() => {});
+        ops.dailyReport().catch(() => {});
+      }
+    });
+
+    // An owner's nick can only be forgotten by that owner (from their own mask) or another owner.
+    const ownerNick = (n) => owners.some((m) => low(String(m).split("!")[0]) === low(n));
+    const mayForget = (target, senderId) => !ownerNick(target) || isOwnerMask(senderId);
+    async function forgetAll(who) {
+      const honchoIds = peers ? peers.peerIdsOf(who) : []; // before the mapping is removed
+      const done = privacy.forgetEverywhere(who, [
+        (n) => chanlog?.forgetNick(n), (n) => reminders?.forgetNick(n), (n) => birthdays?.forgetNick(n), (n) => peers?.forgetNick(n),
+        (n) => zones?.forgetNick(n),
+      ]);
+      if (honchoMem && honchoIds.length) {
+        try {
+          const r = await honchoMem.forgetPeers(honchoIds);
+          if (r.deleted) done.push(`${r.deleted} Honcho fact${r.deleted === 1 ? "" : "s"}`);
+          if (r.failed) report(`Forgetting ${who}: ${r.failed} Honcho facts could not be deleted; run honcho-forget for ${honchoIds.join(", ")}.`);
+          log.info?.(`${ID}: forgot ${who} in Honcho (${honchoIds.join(", ")}): ${r.deleted} deleted, ${r.failed} failed`);
+        } catch (e) {
+          log.warn?.(`${ID}: Honcho forget for ${who} failed: ${e}`);
+          report(`Forgetting ${who}: Honcho couldn't be reached (${e.message}); run honcho-forget for ${honchoIds.join(", ")}.`);
+        }
+      }
+      return done;
+    }
+
+    // ---------- inbound lines ----------
+    async function passThrough(line) {
+      const reg = globalThis[PASS];
+      if (!(reg instanceof Map)) return null;
+      for (const [id, fn] of reg) {
+        // true lets the line through; a string also adds a note for the model; { reply } answers it directly
+        try {
+          const r = await fn(line); // may be a promise (a command that fetches something)
+          if (r && typeof r === "object" && r.reply) return { id, reply: String(r.reply), note: "" };
+          if (r && typeof r === "object" && r.silent) return { id, silent: true, note: "" }; // the plugin answered some other way
+          if (r) return { id, note: typeof r === "string" ? r : "" };
+        } catch (e) { log.warn?.(`${ID}: pass-through ${id} failed: ${e}`); }
+      }
+      return null;
+    }
+    // Lines from people with waiting messages always get through (so they can be delivered).
+    (globalThis[PASS] ??= new Map()).set(`${ID}:tells`, ({ chan, nick: who }) => (deliveries.get(low(chan)) ?? []).some((d) => low(d.nick) === low(who)));
+
+    api.on("before_dispatch", async (event, ctx) => {
+      if ((event.channel ?? ctx?.channelId) !== CHANNEL || !event.isGroup) return;
       const senderId = event.senderId ?? ctx?.senderId ?? "";
       const who = nickOf(senderId);
       const chan = chanOf(ctx?.conversationId) || chanOf(event.sessionKey) || chanOf(ctx?.sessionKey) || "#?";
-      const text = event.content ?? event.body ?? "";
+      const text = String(event.content ?? event.body ?? "");
+      const key = event.sessionKey ?? ctx?.sessionKey ?? chan;
+      if (/^[#&]/.test(chan) && key !== chan) sessionByChan.set(low(chan), key);
+      const ignored = gate.isIgnored(who);
+      const isCommand = text.trimStart().startsWith("/");
+      const owner = isOwnerMask(senderId);
+
+      // A line the helper posted on another plugin's behalf to start a bot turn (a scheduled check):
+      // OpenClaw only sends on the bot's live connection when it replies to a channel line, so the
+      // helper provides the line. Only lines carrying a token a plugin registered count.
+      if (helperMode !== "off" && (low(who) === low(helperNick) || low(who).startsWith(`${low(helperNick)}_`))) {
+        const token = /\[check ([\w-]{4,40})\]/.exec(text)?.[1];
+        const trig = token && globalThis[HELPER_TRIGGERS]?.get(token);
+        if (trig && Date.now() < trig.expires) {
+          globalThis[HELPER_TRIGGERS].delete(token);
+          log.info?.(`${ID}: dispatch helper line for ${trig.id ?? token}`);
+          if (!pending.has(key)) pending.set(key, []);
+          pending.get(key).push({ nick: trig.for || who, followup: false, chan, note: trig.note || "" });
+          return undefined;
+        }
+      }
+
+      // record (log, karma, tells, Honcho identity) before deciding, so dropped lines count too
+      if (who && !ignored && !optedOut(who)) {
+        if (peers) try { peers.ensure([senderId]); } catch {}
+        if (chanlog && !isCommand) {
+          if (on(chan, "karma")) chanlog.karmaFromLine({ giver: who, text, botNick: nick });
+          if (on(chan, "log")) chanlog.add({ chan, nick: who, text });
+          if (on(chan, "tells") && chanlog.hasTells(who)) {
+            if (!deliveries.has(low(chan))) deliveries.set(low(chan), []);
+            deliveries.get(low(chan)).push({ nick: who, tells: chanlog.takeTells(who) });
+          }
+        }
+      }
+
+      // "more": the next part of a long answer, sent straight away without asking the model
+      if (more && !ignored && !isCommand && on(chan, "longReplies") && more.has(chan) && more.isMoreRequest(text, nick)
+        && !quiet.blocks({ chan, isOwner: owner, isOp: presence.isOp(chan, who) })) {
+        const part = more.next(chan);
+        if (part) { log.info?.(`${ID}: more for ${who} in ${chan}`); return { handled: true, text: part }; }
+      }
+
       const d = gate.inbound({ nick: who, senderId, chan, text, now: Date.now() });
+      let note = "";
+      let followup = Boolean(d.followup);
+      // Game answers, votes and the like get their plugin's note even when the line would have
+      // passed anyway, so "happy" during a word game is a guess, not small talk.
+      const pass = !ignored && !isCommand ? await passThrough({ chan, nick: who, senderId, text, botNick: nick }) : null;
       if (!d.pass) {
-        if (d.logged) log.info?.(`${PLUGIN_ID}: skip ${who}: ${d.reason}: ${JSON.stringify(text.slice(0, 160))}`);
+        if (!pass) {
+          if (d.logged || !ignored) log.info?.(`${ID}: skip ${who}: ${d.reason}: ${JSON.stringify(text.slice(0, 160))}`); // every dropped line except from ignored nicks
+          return { handled: true };
+        }
+        log.info?.(`${ID}: dispatch ${who} let through by ${pass.id}: ${JSON.stringify(text.slice(0, 120))}`);
+      } else if (pass && followup) {
+        // a game line isn't a follow-up: no "is this for you?" doubt, and the follow-up slot is given back
+        followup = false;
+        gate.onSilence(who);
+        log.info?.(`${ID}: dispatch ${who} as ${pass.id} (not a follow-up): ${JSON.stringify(text.slice(0, 120))}`);
+      }
+      if (pass) note = pass.note;
+      // quiet modes and flood/loop protection apply to everything that would reach the bot
+      if (!isCommand) {
+        const q = quiet.blocks({ chan, isOwner: owner, isOp: presence.isOp(chan, who) });
+        if (q) { log.info?.(`${ID}: hold ${who}: ${q}`); return { handled: true }; }
+        const gd = guard?.inbound({ chan, nick: who, isOwner: owner });
+        if (gd && !gd.ok) {
+          log.info?.(`${ID}: hold ${who}: ${gd.reason}`);
+          if (gd.newlyBlocked) report(`Ignoring ${who} in ${chan} for ${cfg.guard?.loopBlockMinutes ?? 30} minutes: it looked like a bot loop.`);
+          return { handled: true };
+        }
+      }
+      // Playing a game or using a game command is talking with the bot: keep the person's follow-up
+      // window open, so their next ordinary line ("ugh, I'm bad at this") reaches it too.
+      if (pass && pass.id !== `${ID}:tells`) gate.openWindow({ nick: who, chan, now: Date.now() });
+      // A plugin can answer a line itself (a game board, say): sent as the bot's reply, no model run.
+      if (pass?.reply) {
+        if (followup) gate.onSilence(who);
+        log.info?.(`${ID}: ${pass.id} answered ${who} directly`);
+        return { handled: true, text: pass.reply };
+      }
+      if (pass?.silent) {
+        if (followup) gate.onSilence(who);
+        log.info?.(`${ID}: ${pass.id} handled ${who}'s line itself`);
         return { handled: true };
       }
-      log.info?.(`${PLUGIN_ID}: dispatch ${who} ${d.direct ? "direct" : d.reason}: ${JSON.stringify(text.slice(0, 200))}`);
-      const key = event.sessionKey ?? ctx?.sessionKey ?? chan;
+      if (d.pass && !(pass && d.followup)) log.info?.(`${ID}: dispatch ${who} ${d.direct ? "direct" : d.reason}: ${JSON.stringify(text.slice(0, 200))}`);
+      lastAsker.set(low(chan), who);
       if (!pending.has(key)) pending.set(key, []);
-      pending.get(key).push({ nick: who, followup: Boolean(d.followup), chan });
+      pending.get(key).push({ nick: who, followup, last: Boolean(followup && d.last), chan, note });
       return undefined;
     });
 
@@ -62,51 +533,194 @@ export default definePluginEntry({
       const items = (key && pending.get(key)) || [];
       if (key) pending.delete(key);
       const chan = items[0]?.chan || chanOf(key);
-      const missed = chan ? gate.takeMissed(chan) : [];
       const parts = [];
-      if (missed.length) {
-        parts.push(
-          "Recent channel lines you were not tagged in (background only, don't answer them directly):\n" +
-            missed.map((m) => `<${m.nick}> ${m.text}`).join("\n"),
-        );
-      }
+      const instr = chanCfg(chan).instructions;
+      if (instr) parts.push(`[${chan} instructions] ${instr}`);
+      const topic = presence.topicOf(chan);
+      if (topic) parts.push(`[${chan}] Topic: ${topic}`);
+      const zoned = [...new Set(items.map((i) => i.nick))].filter((n) => zoneOf(n));
+      if (zoned.length) parts.push(`[local time] ${zoned.map((n) => `${n}: ${localTime(zoneOf(n))} (${zoneOf(n)})`).join("; ")}`);
+      const missed = chan ? gate.takeMissed(chan) : [];
+      if (missed.length) parts.push("Recent channel lines you were not tagged in (background only, don't answer them directly):\n" + missed.map((m) => `<${m.nick}> ${m.text}`).join("\n"));
+      for (const n of new Set(items.map((i) => i.note).filter(Boolean))) parts.push(n);
+      const dl = deliveries.get(low(chan)) ?? [];
+      deliveries.delete(low(chan));
+      for (const dv of dl) parts.push(`[messages for ${dv.nick}] Pass these on to ${dv.nick} now, in your own voice, saying who each is from:\n` + dv.tells.map((x) => `- from ${x.from} (${x.when}): ${x.msg}`).join("\n"));
       const fu = items.filter((i) => i.followup);
       if (fu.length) {
         const names = [...new Set(fu.map((i) => i.nick))];
-        parts.push(
-          `[follow-up] ${names.join(" and ")} didn't use your name this time; they were just talking with you. ` +
-            "Decide: is this line talking TO you, or ABOUT you / to someone else? If it isn't for you, reply with exactly NO_REPLY.",
-        );
+        parts.push(`[follow-up] ${names.join(" and ")} didn't use your name this time; they were just talking with you. ` +
+          "Decide: is this line talking TO you, or ABOUT you / to someone else? If it isn't for you, reply with exactly NO_REPLY. " +
+          "Don't tell them to say your name unless a [last follow-up] note below asks you to.");
+        // their last un-named line: a light nudge, so the window closing isn't a surprise
+        const last = [...new Set(fu.filter((i) => i.last).map((i) => i.nick))];
+        if (last.length && cfg.followupNudge !== false)
+          parts.push(`[last follow-up] That's the last line from ${last.join(" and ")} you'll get without your name for now. If you do reply, end with a very short, light nudge in your own voice that they can say your name to keep chatting (a few words, never the same wording twice). If you're replying NO_REPLY, add nothing.`);
         if (ctx?.runId) runs.set(ctx.runId, { followupNicks: names });
       }
-      if (!parts.length) return;
-      return { appendContext: parts.join("\n\n") };
+      return parts.length ? { appendContext: parts.join("\n\n") } : undefined;
     });
+
+    // OpenClaw's plan-completion check replaces a tool-using chat answer with its reply to a hidden
+    // "continue unfinished work" prompt. Chat replies are final.
+    if (cfg.finalizeReplies !== false) {
+      api.on("before_agent_finalize", (event, ctx) => {
+        const onIrc = (ctx?.channel ?? ctx?.messageProvider ?? ctx?.channelId) === CHANNEL || String(ctx?.sessionKey ?? "").includes(":irc:");
+        return onIrc ? { action: "finalize", reason: "IRC chat replies are final" } : undefined;
+      });
+    }
 
     api.on("llm_output", (event) => {
       const info = runs.get(event.runId);
       if (!info) return;
       runs.delete(event.runId);
       const last = String(event.assistantTexts?.[event.assistantTexts.length - 1] ?? "").trim();
-      if (/^NO_REPLY\W*$/.test(last)) {
-        for (const n of info.followupNicks) gate.onSilence(n);
-        log.info?.(`${PLUGIN_ID}: follow-up slot returned for ${info.followupNicks.join(", ")} (NO_REPLY)`);
-      }
+      if (/^NO_REPLY\W*$/.test(last)) for (const n of info.followupNicks) gate.onSilence(n);
     });
 
+    const recentSends = new Map();
     api.on("message_sending", (event, ctx) => {
       if (ctx?.channelId !== CHANNEL) return;
-      const clean = gate.cfg.sanitize ? sanitizeReply(event.content, { nick, garbledReply: gate.cfg.garbledReply }) : event.content;
       const chan = chanOf(event.to);
-      if (chan) gate.onReply({ chan, text: clean, now: Date.now() });
+      // Other plugins fix the text first (a game restoring a result the model reworded), then the
+      // usual cleanup, duplicate check and splitting apply to the fixed text. OpenClaw gives every
+      // plugin's message_sending hook the original text, so this keeps them from overriding each other.
+      let text = event.content;
+      const fixers = globalThis[OUTGOING_FIXERS];
+      if (fixers instanceof Map) for (const [id, fn] of fixers) {
+        try { const r = fn({ chan, to: event.to, text, runId: ctx?.runId }); if (typeof r === "string" && r !== text) { text = r; log.info?.(`${ID}: outgoing text fixed by ${id}`); } }
+        catch (e) { log.warn?.(`${ID}: outgoing fixer ${id} failed: ${e}`); }
+      }
+      let clean = gate.cfg.sanitize ? sanitizeReply(text, { nick, garbledReply: gate.cfg.garbledReply }) : text;
+      const now = Date.now();
+      if (cfg.dropDuplicates !== false && clean) {
+        for (const [k, t] of recentSends) if (now - t > 30_000) recentSends.delete(k);
+        const k = `${low(event.to)}\u0000${String(clean).trim()}`;
+        if (recentSends.has(k)) { log.info?.(`${ID}: dropped duplicate send to ${event.to}`); return { cancel: true, cancelReason: "duplicate of a reply sent seconds ago" }; }
+        recentSends.set(k, now);
+      }
+      // long answers: first part now, the rest on "more"
+      if (chan && clean && more && on(chan, "longReplies")) clean = more.outgoing(chan, clean);
+      if (chan) {
+        gate.onReply({ chan, text: clean, now });
+        guard?.reply({ chan, to: lastAsker.get(low(chan)) });
+        if (chanlog && clean && on(chan, "log")) chanlog.add({ chan, nick: nick || "bot", text: clean });
+      }
       if (!clean) return { cancel: true, cancelReason: "empty after cleanup" };
       if (clean !== event.content) return { content: clean };
       return undefined;
     });
 
-    log.info?.(
-      `${PLUGIN_ID}: ready (nick ${nick || "unset"}, follow-up ${gate.cfg.followupSeconds}s x${gate.cfg.followupMax}, ` +
-        `ignoring ${[...gate.ignored].join(", ") || "nobody"})`,
-    );
+    // ---------- tools ----------
+    api.registerTool((tctx) => {
+      const senderId = tctx?.requesterSenderId ?? "";
+      const from = nickOf(senderId) || "someone";
+      const chan = chanFor(tctx, H.defaultChannel);
+      const owner = ownerOf(tctx, owners);
+      const op = presence.isOp(chan, from);
+      const say = (text) => ({ content: [{ type: "text", text }], details: {} });
+      const out = (r) => ({ content: [{ type: "text", text: r.message }], details: { ok: r.ok } });
+      const p0 = (props, required) => ({ type: "object", additionalProperties: false, properties: props, ...(required ? { required } : {}) });
+      const tools = [];
+      if (chanlog) tools.push(
+        { name: "irc_seen", description: "When someone was last seen: what they last said, and (if known) when they joined, left, quit, changed nick or were kicked.",
+          parameters: p0({ nick: { type: "string" } }, ["nick"]),
+          async execute(_id, p) {
+            const n = String(p?.nick ?? "");
+            if (optedOut(n)) return say(`${n} asked not to be logged.`);
+            const s = chanlog.seen(n).text;
+            const ev = presence.lastEvent(n);
+            const extra = ev ? ` Last channel event: ${ev.kind === "nick" ? `changed nick to ${ev.detail}` : ev.kind}${ev.kind !== "nick" && ev.detail ? ` (${ev.detail})` : ""} ${Math.round((Date.now() - ev.t) / 60_000)} minutes ago in ${ev.chan}.` : "";
+            const here = chan && presence.isHere(chan, n) ? ` ${n} is in ${chan} right now.` : "";
+            const aka = presence.alsoKnownAs(n);
+            return say(s + extra + here + (aka.length ? ` Also seen as ${aka.join(", ")}.` : ""));
+          } },
+        { name: "irc_search", description: "Search the channel log (nicks and times): 'what did X say about Y'.",
+          parameters: p0({ nick: { type: "string" }, query: { type: "string" }, days: { type: "number" } }),
+          async execute(_id, p) { return say(chanlog.search({ nick: p?.nick, query: p?.query, days: p?.days, chan }).text); } },
+        { name: "irc_catchup", description: "What did I miss? Channel lines since the asker was last around (or the last N hours), to summarize by topic, naming who said what.",
+          parameters: p0({ hours: { type: "number" } }),
+          async execute(_id, p) { return say(chanlog.catchup({ nick: from, hours: p?.hours, chan }).text); } },
+        { name: "irc_tell", description: "Leave a message for someone; you'll be prompted to deliver it when they next speak.",
+          parameters: p0({ to: { type: "string" }, message: { type: "string" } }, ["to", "message"]),
+          async execute(_id, p) { return optedOut(p?.to) ? say(`${p?.to} opted out of being remembered, so I can't hold messages for them.`) : out(chanlog.addTell({ from, to: String(p?.to ?? ""), message: p?.message })); } },
+        { name: "irc_quote_add", description: "Add a line someone really said to the quote book (their nick and a few words).",
+          parameters: p0({ nick: { type: "string" }, words: { type: "string" } }, ["nick", "words"]),
+          async execute(_id, p) { return out(chanlog.addQuote({ nick: String(p?.nick ?? ""), words: p?.words, addedBy: from })); } },
+        { name: "irc_quote", description: "A quote: random, by nick, by words, or by number.",
+          parameters: p0({ nick: { type: "string" }, query: { type: "string" }, id: { type: "number" } }),
+          async execute(_id, p) { return out(chanlog.quote({ nick: p?.nick, query: p?.query, id: p?.id })); } },
+        { name: "irc_karma", description: "Karma (nick++ / nick--): a nick, or the top 5.",
+          parameters: p0({ nick: { type: "string" } }),
+          async execute(_id, p) { return say(chanlog.karmaOf(p?.nick)); } },
+        { name: "channel_stats", description: "Channel statistics: top talkers, busiest hour, top words, or one person's stats.",
+          parameters: p0({ days: { type: "number" }, nick: { type: "string" } }),
+          async execute(_id, p) { return say(chanlog.stats({ chan, days: p?.days, nick: p?.nick, botNick: nick, hourZone: tz }).text); } },
+      );
+      if (chanlog && owner) tools.push({ name: "irc_quote_delete", description: "Delete a quote by number (owners).",
+        parameters: p0({ id: { type: "number" } }, ["id"]), async execute(_id, p) { return out(chanlog.deleteQuote(p?.id)); } });
+      if (reminders) tools.push(
+        { name: "remind", description: `Set a reminder; ${sendAsBot ? "you deliver it yourself when it is due" : `${helperNick}, your helper, delivers it`}. 'when' like "20m", "at 6pm", "tomorrow at 9am" in 'timezone' (default: the asker's saved time zone, else ${tz}). 'via': channel, private ('pm me', 'msg me', 'query me') or notice ('notice me'); private and notice only to the asker. 'repeat': daily, weekdays, weekly. Write 'line' as the reminder in your own voice.`,
+          parameters: p0({ when: { type: "string" }, what: { type: "string" }, to: { type: "string" }, via: { type: "string", enum: ["channel", "private", "notice"] },
+            timezone: { type: "string" }, repeat: { type: "string", enum: ["daily", "weekdays", "weekly"] }, line: { type: "string" } }, ["when", "what"]),
+          async execute(_id, p) { return out(await reminders.create({ from, to: p?.to, what: p?.what, when: p?.when, via: p?.via, isAdmin: owner, timeZone: p?.timezone || zoneOf(from) || undefined, line: p?.line, repeat: p?.repeat, chan: /^[#&]/.test(chan) ? chan : undefined })); } },
+        { name: "reminders", description: "List pending reminders (owners: all), or cancel one by number.",
+          parameters: p0({ cancel: { type: "string" }, all: { type: "boolean" } }),
+          async execute(_id, p) { return p?.cancel ? out(await reminders.cancel({ nick: from, id: p.cancel, isAdmin: owner })) : out(reminders.list({ nick: from, all: p?.all === true && owner })); } },
+        { name: "birthday_set", description: "Save a birthday (own; owners any). The helper greets them at 9am their time.",
+          parameters: p0({ date: { type: "string" }, nick: { type: "string" }, timezone: { type: "string" } }, ["date"]),
+          async execute(_id, p) { return out(birthdays.set({ nick: p?.nick, date: p?.date, by: from, isAdmin: owner, timeZone: p?.timezone || zoneOf(p?.nick) || undefined, chan: /^[#&]/.test(chan) ? chan : undefined })); } },
+        { name: "birthdays", description: "Upcoming birthdays, one person's (nick), or remove one (forget true).",
+          parameters: p0({ days: { type: "number" }, nick: { type: "string" }, forget: { type: "boolean" } }),
+          async execute(_id, p) { return p?.forget ? out(birthdays.forget({ nick: p?.nick, by: from, isAdmin: owner })) : out(p?.nick ? birthdays.get(p.nick) : birthdays.upcoming({ days: p?.days ?? 30 })); } },
+      );
+      if (helperMode === "always") tools.push({ name: "irc_who", description: "Who's in this channel right now (ops, voiced, others) and the topic.",
+        parameters: p0({}), async execute() { const t = presence.topicOf(chan); return say(presence.describeHere(chan) + (t ? ` Topic: ${t}` : "")); } });
+      if (chanlog) tools.push({ name: "irc_links", description: "Links people shared in the channel, newest first, with titles when known: 'what was that link dave posted', 'the youtube link about cats'. Filter by nick, words (matched in the link, its title and the line), days.",
+        parameters: p0({ nick: { type: "string" }, search: { type: "string" }, days: { type: "number" }, all_channels: { type: "boolean" } }),
+        async execute(_id, p) {
+          if (p?.nick && optedOut(p.nick)) return say(`${p.nick} asked not to be logged.`);
+          const r = chanlog.links({ nick: p?.nick, query: p?.search, days: p?.days, chan: p?.all_channels || !/^[#&]/.test(chan) ? undefined : chan,
+            skipNicks: [nick, helperNick].filter(Boolean) });
+          return say(r.text);
+        } });
+      if (zones) tools.push({ name: "person_time", description: "Per-person time zones. To save: when someone tells you where they are or their time zone, pass set_time_zone as an IANA name (America/New_York, Europe/Berlin, Asia/Kolkata); people set their own, owners anyone's. To ask: 'what time is it for dave' - pass nick alone. Their reminders and birthdays then use their own time.",
+        parameters: p0({ nick: { type: "string", description: "Whose time; default the person asking" }, set_time_zone: { type: "string" } }),
+        async execute(_id, p) {
+          const who = String(p?.nick || from);
+          if (p?.set_time_zone) {
+            if (optedOut(who)) return say(`${who} asked not to be remembered.`);
+            return out(zones.set({ nick: who, zone: p.set_time_zone, by: from, isAdmin: owner }));
+          }
+          return out(zones.describe(who, { askerZone: zoneOf(from), defaultZone: tz, asker: from }));
+        } });
+      tools.push({ name: "irc_quiet", description: "Quiet the bot in this channel (owners or channel operators): minutes (default 30), mode silent (only owners and ops get through) or owners (only owners). Pass off true to lift it, or nothing to see the state.",
+        parameters: p0({ minutes: { type: "number" }, mode: { type: "string", enum: ["silent", "owners"] }, off: { type: "boolean" } }),
+        async execute(_id, p) {
+          if (p?.off === undefined && p?.minutes === undefined && p?.mode === undefined) { const q = quiet.current(chan); return say(q ? `${chan} is in ${q.mode} mode (${q.reason}).` : `${chan} isn't quiet.`); }
+          if (!owner && !op) return say("Only owners and channel operators can quiet me.");
+          if (p?.mode === "owners" && !owner) return say("Only owners can switch to owners-only mode.");
+          return out(p?.off ? quiet.clear(chan) : quiet.set({ chan, minutes: p?.minutes, mode: p?.mode, by: from }));
+        } });
+      if (privacy) tools.push({ name: "irc_privacy", description: "Privacy for the person asking: policy (what's kept), opt_out (stop logging and remembering them, and clear what's kept), opt_in, forget_me (clear what's kept). Owners can pass nick to forget someone else.",
+        parameters: p0({ action: { type: "string", enum: ["policy", "opt_out", "opt_in", "forget_me"] }, nick: { type: "string" } }, ["action"]),
+        async execute(_id, p) {
+          const target = owner && p?.nick ? String(p.nick) : from;
+          if (p?.action === "policy") return say(POLICY(cfg.log?.days ?? 30, peers ? "This bot also uses Honcho memory, which learns facts from the conversation; forgetting someone deletes those facts too. " : ""));
+          if (p?.action === "opt_in") { privacy.optIn(target); return say(`${target} is back to normal logging.`); }
+          if (!mayForget(target, senderId)) return say(`${target} is an owner's nick; only they can do that, from their own connection.`);
+          if (p?.action === "opt_out") privacy.optOut(target);
+          const done = await forgetAll(target);
+          return say(`${p?.action === "opt_out" ? `${target} won't be logged or remembered from now on. ` : ""}Cleared for ${target}: ${done.join("; ") || "nothing was kept"}.`);
+        } });
+      if (guard && owner) tools.push({ name: "irc_guard", description: "Owners: see nicks the loop guard is ignoring, or unblock one.",
+        parameters: p0({ unblock: { type: "string" } }),
+        async execute(_id, p) { if (p?.unblock) return say(guard.unblock(p.unblock) ? `Unblocked ${p.unblock}.` : `${p.unblock} wasn't blocked.`);
+          const b = guard.blockedList(); return say(b.length ? `Ignoring: ${b.map((x) => `${x.nick} (${x.minutes} min left)`).join(", ")}.` : "Nobody is blocked."); } });
+      return tools;
+    }, { names: ["irc_seen", "irc_search", "irc_catchup", "irc_tell", "irc_quote_add", "irc_quote", "irc_karma", "channel_stats", "irc_quote_delete",
+      "remind", "reminders", "birthday_set", "birthdays", "irc_who", "irc_quiet", "irc_privacy", "irc_guard", "irc_links", "person_time"] });
+
+    log.info?.(`${ID}: ready (nick ${nick || "unset"}, helper ${helperMode}${helperMode !== "off" ? ` as ${helperNick}` : ""}, ignoring ${gate.ignoreList().join(", ") || "nobody"})`);
   },
 });

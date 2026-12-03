@@ -1,12 +1,33 @@
 {
-  "name": "irc-followup",
-  "version": "1.0.1",
-  "description": "IRC conversation gate for OpenClaw bots: nick at the start or end of a line, follow-up windows, ignore list, missed-line context, and reply cleanup.",
+  "name": "irc-enhancements",
+  "version": "2.0.0",
+  "description": "Makes an OpenClaw IRC bot good company: conversation gate, channel log, helper nick (reminders, presence, reports), flood and loop protection, quiet modes, privacy, per-channel instructions.",
   "type": "module",
   "license": "MIT",
-  "files": ["index.js", "gate.js", "openclaw.plugin.json", "README.md", "LICENSE"],
-  "scripts": { "test": "node test/gate.test.mjs" },
-  "keywords": ["openclaw", "openclaw-plugin", "irc", "chatbot"],
-  "engines": { "node": ">=24" },
-  "openclaw": { "extensions": ["./index.js"] }
+  "files": [
+    "index.js",
+    "lib/",
+    "openclaw.plugin.json",
+    "README.md",
+    "LICENSE",
+    "docs/"
+  ],
+  "scripts": {
+    "test": "sh scripts/test-all.sh"
+  },
+  "keywords": [
+    "openclaw",
+    "openclaw-plugin",
+    "irc",
+    "chatbot",
+    "accessibility"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "openclaw": {
+    "extensions": [
+      "./index.js"
+    ]
+  }
 }

@@ -1,23 +1,63 @@
 // Example settings for ~/.openclaw/openclaw.json (JSON5). Merge into your existing file,
-// or set the pieces with `openclaw config set ... --strict-json`.
+// or set the pieces with `openclaw config set ... --strict-json`. Every setting is optional;
+// these show the defaults or typical values.
 {
   plugins: {
     entries: {
-      "irc-followup": {
+      "irc-enhancements": {
         enabled: true,
         hooks: { allowConversationAccess: true },
         config: {
           nick: "Echo",
-          ignoredNicks: ["spambot", "otherbot"],
+          // Plain nicks, wildcards (* and ?) or /regular expressions/, all case-insensitive.
+          ignoredNicks: ["spambot", "relay*", "/^guest\\d+$/"],
           // Full nick!user@host masks. Anyone can take a bare nick.
           ownerMasks: ["alice!alice@example.org"],
           followupSeconds: 120,
           followupMax: 4,
           bufferLines: 15,
-          interruptSeconds: 0,
-          aliases: {
-            alice: ["Ally"],
-            carol: ["Caro"],
+          aliases: { alice: ["Ally"] },
+          timeZone: "Europe/London",
+
+          log: { enabled: true, days: 30 },
+          timeZones: true,
+          longReplies: { enabled: true, maxChars: 650, keepMinutes: 15 },
+
+          helper: {
+            nick: "EchoHelper",
+            // off | visit | linger | always. "always" gives presence (who's here, ops, topic,
+            // nick changes, kicks, welcomes) but keeps a second nick in the channel.
+            mode: "visit",
+            lingerMinutes: 10,
+            defaultChannel: "#yourchannel",
+            // A file holding only the helper's NickServ password (chmod 600).
+            nickservPasswordFile: "~/.openclaw/helper-nickserv.txt",
+            maxRemindersPerPerson: 3,
+            maxReminderDays: 7,
+            birthdayHour: 9,
+          },
+
+          // Owner reports by private message. Use registered nicks.
+          reportTo: ["alice"],
+          reports: { disconnects: true, disconnectAlertMinutes: 5, spend: false, hour: 9 },
+          kickRecovery: { absentMinutes: 3, rejoin: false },
+
+          guard: { enabled: true, perPersonPerMinute: 6, perChannelPerMinute: 15, loopTurns: 4, loopFastSeconds: 5, loopBlockMinutes: 30 },
+          privacy: { enabled: true },
+          honcho: { enabled: false },
+
+          channels: {
+            "#yourchannel": {
+              instructions: "A friendly chat channel. Keep replies short.",
+              welcome: false,
+            },
+            "#myapp": {
+              instructions: "Support channel for MyApp: be patient, ask for the version and link the docs.",
+              welcome: "Welcome, {nick}! Ask your MyApp question and someone will help.",
+              quietHours: { start: "23:00", end: "07:00", timeZone: "Europe/London", mode: "silent" },
+              karma: false,
+              birthdays: false,
+            },
           },
         },
       },
@@ -31,6 +71,8 @@
           // The plugin does the mention gating, so OpenClaw's own gate must be off.
           requireMention: false,
           allowFrom: ["*"],
+          tools: { allow: ["irc_seen", "irc_search", "irc_catchup", "irc_tell", "irc_quote_add", "irc_quote", "irc_karma", "channel_stats",
+            "remind", "reminders", "birthday_set", "birthdays", "irc_who", "irc_quiet", "irc_privacy", "irc_links", "person_time"] },
         },
       },
     },

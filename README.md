@@ -1,149 +1,223 @@
-# openclaw-irc-followup
+# openclaw-irc-enhancements
 
-An [OpenClaw](https://openclaw.ai) plugin that makes an IRC bot behave like a person in the channel instead of a command line.
+An [OpenClaw](https://openclaw.ai) plugin that makes an IRC bot good company in a channel instead of a command line. Built first for channels where many people use screen readers.
 
-Out of the box, OpenClaw's IRC channel either answers only when the bot is mentioned, or answers every line. This plugin sits in between:
+Out of the box, OpenClaw's IRC channel either answers only when the bot is mentioned, or answers every line, and plugins can't see who joins, leaves or changes nick. This plugin fills those gaps. Every part can be switched off.
 
-- The bot answers when its nick **starts or ends** a line (`Echo: hi`, `hi Echo`, `thanks echo!`), not when it's mentioned in the middle of a sentence (`I like Echo's jokes`).
-- After someone talks to the bot, their next few lines reach it **without the nick** (follow-up mode), so a conversation doesn't need the bot's name on every line.
-- Lines aimed at someone else (`carol: lol`, `thanks dave`, `hey carol, want tea?`) are left alone, even inside a follow-up window.
-- When the bot is named, it also sees the **channel lines it missed**, as background, so it knows what everyone was just talking about.
-- Listed nicks (other bots, pests) are **ignored** completely.
-- Replies are **cleaned up for IRC and screen readers**: no emoji, markdown, bullet lists, echoed timestamps or leaked tool-call text.
+**Talking like a person**
+- The bot answers when its nick **starts or ends** a line (`Echo: hi`, `thanks echo!`), not when it's mentioned mid-sentence.
+- After someone talks to it, their next few lines reach it **without the nick** (follow-ups). Lines aimed at someone else (`carol: lol`, `thanks dave`) are left alone.
+- It sees the **channel lines it missed**, as background, when it's named.
+- **Ignore list** with wildcards (`relay*`) and regular expressions. The bot's own fallback nicks (`Echo_`, `Echo_3`) are always ignored.
+- **Long answers in parts**: the first part goes out, and anyone can say `more` for the next, in the channel. Easier on screen readers than a wall of lines.
+- Replies **cleaned up for IRC and screen readers**; **no duplicate replies**; tool-using answers **aren't replaced** by OpenClaw's "continue unfinished work" check.
 
-It only acts on IRC. Telegram, Matrix, Discord and other OpenClaw channels keep their normal behaviour.
+**Channel memory** (channel log)
+- A nick-aware log kept for 30 days: **seen**, **search** ("what did dave say about X"), **"what did I miss"**, **tell** (deliver a message when someone next speaks), a **quote book** of real lines, **karma** (`nick++`), **channel stats**, and **link history** ("what was that link dave posted", with titles when [chat-links](https://github.com/CatsAreCool710/openclaw-chat-plugins/tree/main/packages/chat-links) looked them up).
+
+**Time zones**
+- People tell the bot where they are once; it can say what time it is for anyone, knows each speaker's local time, and sets their reminders and birthdays in their own time.
+
+**A helper nick** (its own IRC connection)
+- **Reminders** in plain language, in any time zone, in the channel or by private message or notice, one-off or repeating. The bot can write them in its own voice.
+- **Birthday greetings**, and **owner reports**: IRC disconnects, kicks, and a daily OpenRouter spending summary.
+- When it stays connected, **presence**: who's here and who's an op, the topic, joins, parts, quits, nick changes (a person keeps their follow-up window and is recognized across nicks), kicks, an alert or reconnect when the bot is missing, and optional welcomes.
+
+**Keeping things sane**
+- **Flood and loop protection**: per-person and per-channel limits, and bot-to-bot loops are spotted and the other bot is ignored for a while.
+- **Quiet modes**: owners or channel operators can hush the bot for a while, or make it owners-only; scheduled quiet hours per channel.
+- **Privacy**: anyone can ask what's kept, opt out of being logged and remembered, or say "forget me" (in the channel, or privately to the helper), and other plugins are asked to forget them too.
+- **Per-channel instructions**: a note the bot sees only in one channel, so each channel can have its own purpose.
+
+It only acts on IRC; Telegram, Matrix, Discord and other OpenClaw channels keep their normal behaviour. Companion plugins for games, utilities, links and memory are listed under [Works with](#works-with), and the [persona guide](docs/persona.md) has tested `SOUL.md` wording.
 
 ## Requirements
 
 - OpenClaw 2026.11 or newer, with the official IRC plugin (`openclaw plugins install @openclaw/irc`) set up and connected.
-- Node 24 or newer (the same Node that runs OpenClaw).
+- Node 24 or newer (the one that runs OpenClaw).
 
 ## Install
 
-1. Get the code onto the machine that runs your OpenClaw gateway, as the user that runs it:
+1. As the user that runs the gateway:
 
    ```sh
-   git clone https://github.com/CatsAreCool710/openclaw-irc-followup.git ~/plugins/openclaw-irc-followup
+   git clone https://github.com/CatsAreCool710/openclaw-irc-enhancements.git ~/plugins/openclaw-irc-enhancements
+   openclaw plugins install --link ~/plugins/openclaw-irc-enhancements --force --accept-capabilities
+   openclaw plugins enable irc-enhancements
+   openclaw config set plugins.entries.irc-enhancements.hooks.allowConversationAccess true --strict-json
    ```
 
-2. Install it as a linked local plugin and enable it. `--force` acknowledges that it comes from a local folder rather than ClawHub, and `--accept-capabilities` approves the hooks it registers:
+   `--force` is because it comes from a local folder rather than ClawHub; `--accept-capabilities` approves its hooks and tools; conversation access lets it add notes to the prompt and judge replies. OpenClaw refuses plugins in world-writable folders; a normal `git clone` is fine.
 
-   ```sh
-   openclaw plugins install --link ~/plugins/openclaw-irc-followup --force --accept-capabilities
-   openclaw plugins enable irc-followup
-   ```
+2. Check it loaded: `openclaw plugins inspect irc-enhancements --runtime --json` should show `"status": "loaded"` and hooks including `before_dispatch` and `before_prompt_build`.
 
-   OpenClaw refuses to load plugins from world-writable folders. A normal `git clone` is fine; if you copied the files from Windows or a shared drive, run `chmod -R go-w ~/plugins/openclaw-irc-followup`.
-
-3. Let it see conversations. It needs this to add the follow-up note and missed lines to the prompt, and to notice when the bot chose not to reply:
-
-   ```sh
-   openclaw config set plugins.entries.irc-followup.hooks.allowConversationAccess true --strict-json
-   ```
-
-4. Check that it loaded. Look for `"status": "loaded"` and four typed hooks (`before_dispatch`, `before_prompt_build`, `llm_output`, `message_sending`). If only two show up and the diagnostics mention `allowConversationAccess`, step 3 didn't take:
-
-   ```sh
-   openclaw plugins inspect irc-followup --runtime --json
-   ```
-
-5. **Hand the gate over to the plugin.** OpenClaw drops unmentioned channel lines before plugins can see them, so turn its own mention requirement off for each channel the plugin should manage:
+3. **Hand the gate over.** OpenClaw drops unmentioned lines before plugins see them, so turn its mention requirement off in each channel the plugin should manage, last:
 
    ```sh
    openclaw config set 'channels.irc.groups["#yourchannel"].requireMention' false --strict-json
    ```
 
-   Do this last. If the plugin isn't loaded when mention gating is off, the bot will answer every line.
+4. Allow the plugin's tools in that channel (`channels.irc.groups["#yourchannel"].tools.allow`), for example `irc_seen`, `irc_search`, `irc_catchup`, `irc_tell`, `irc_quote_add`, `irc_quote`, `irc_karma`, `channel_stats`, `remind`, `reminders`, `birthday_set`, `birthdays`, `irc_who`, `irc_quiet`, `irc_privacy`, `irc_links`, `person_time`.
 
-6. Add the persona text from [Persona instructions](#persona-instructions) to your agent's `SOUL.md`, then start a fresh session (`/new`, or `openclaw sessions archive <key>`).
+5. Add the wording you want from the [persona guide](docs/persona.md) to your agent's `SOUL.md` and `AGENTS.md`, then start a fresh session (`/new`).
 
 ## Configure
 
-Settings live under `plugins.entries.irc-followup.config` in `~/.openclaw/openclaw.json`. Changes apply without restarting the gateway (the plugin reloads, which also clears open follow-up windows).
+Settings live under `plugins.entries.irc-enhancements.config`. A full example is in [`examples/config.json5`](examples/config.json5). Changes apply without restarting the gateway.
 
-A full example is in [`examples/config.json5`](examples/config.json5). Set everything at once with:
+### Gate
 
-```sh
-openclaw config set plugins.entries.irc-followup.config '{
-  "nick": "Echo",
-  "ignoredNicks": ["spambot"],
-  "ownerMasks": ["alice!alice@example.org"],
-  "followupSeconds": 120,
-  "followupMax": 4,
-  "aliases": { "alice": ["Ally"] }
-}' --strict-json
-```
+- `nick`: the bot's nick (defaults to `channels.irc.nick`). Matching is exact.
+- `ignoredNicks`: dropped entirely, even if they name the bot. Plain nicks, wildcards (`*` any run, `?` one character), or `/regex/`; case-insensitive.
+- `ownerMasks`: full `nick!user@host` masks of the owners: they can run bare `/commands`, are never rate-limited or quieted, and can use owner-only tools. Owners also need OpenClaw's own command permission (`commands.ownerAllowFrom`).
+- `followupSeconds` (120, `0` = off) and `followupMax` (4): how long and how many un-named lines in a row reach the bot after someone talks to it.
+- `aliases`: other names people go by, `{ "nick": ["alias"] }`.
+- `bufferLines` (15): missed lines shown as background. `interruptSeconds` (0 = off).
+- `sanitize` (true), `garbledReply`, `finalizeReplies` (true), `dropDuplicates` (true): see [How it decides](#how-it-decides).
 
-Options:
+### Channel log
 
-- `nick` (string): the bot's IRC nick. Defaults to `channels.irc.nick`. Matching is exact, so a bot called `Echo` does not answer to `Echo2`.
-- `ignoredNicks` (list): nicks whose lines are dropped entirely, even if they name the bot. Case-insensitive.
-- `ownerMasks` (list): full `nick!user@host` masks allowed to run chat commands such as `/new` in the channel. Everyone else's `/commands` are dropped. Use masks rather than bare nicks, because anyone can take a nick. These people also need OpenClaw's own command permission (`commands.allowFrom` and `commands.ownerAllowFrom`).
-- `followupSeconds` (number, default 120): how long after someone talks to the bot their un-named lines still reach it. `0` turns follow-up mode off.
-- `followupMax` (number, default 4): how many un-named lines in a row before the person has to use the nick again. A follow-up the bot decides isn't for it (it replies `NO_REPLY`) doesn't count.
-- `aliases` (object): other names people go by, as `{ "nick": ["alias", ...] }`. Used to tell when a line is aimed at someone else, and to restart someone's window when the bot mentions them by any name. Aliases shorter than 3 characters are ignored.
-- `bufferLines` (number, default 15): how many missed channel lines to keep and show the bot as background. `0` turns this off.
-- `interruptSeconds` (number, default 0 = off): if someone else said something the bot didn't see within this many seconds, hold the next follow-up back. Laughs and reactions don't count. Usually best left off: with missed-line context the bot can judge for itself.
-- `sanitize` (boolean, default true): clean replies for IRC and screen readers.
-- `garbledReply` (string): what to send instead when a reply is nothing but leaked tool-call markup.
+- `log.enabled` (true), `log.days` (30), `timeZone` (UTC, for times in results and anyone without a saved time zone), `dataDir` (default `~/.openclaw/plugin-data/irc-enhancements`).
+
+### Time zones and long answers
+
+- `timeZones` (true): the `person_time` tool and its per-person zones.
+- `longReplies.enabled` (true), `longReplies.maxChars` (650: with the hint, two IRC lines), `longReplies.keepMinutes` (15: how long the rest waits). A reply only a little over the limit is sent whole. `more`, `more please`, `go on`, `continue` or `keep going` (alone, or with the bot's nick) gets the next part without asking the model.
+
+### Helper nick
+
+- `helper.nick`: the helper's nick (add nothing else: it's ignored by the gate automatically).
+- `helper.mode`:
+  - `off`: no helper (no reminders, birthdays, reports or presence).
+  - `visit` (default once a nick is set): connects only to say something, then quits.
+  - `linger`: stays connected while busy, leaves after `helper.lingerMinutes` (10) of quiet.
+  - `always`: stays connected and in the channels, which presence needs (who's here, ops, topic, nick changes, kicks, welcomes). It's a visible second nick.
+- `helper.channels` (default `channels.irc.channels`), `helper.defaultChannel`, `helper.nickservPasswordFile` (a file with the helper's NickServ password, so nobody can take its nick), `helper.host`/`port`/`tls` (default: OpenClaw's IRC server).
+- `helper.maxRemindersPerPerson` (3), `helper.maxReminderDays` (7), `helper.birthdayHour` (9).
+- `reportTo`: nicks to send owner reports to by private message. Use registered, protected nicks: reports go to whoever holds the nick. `reports.disconnects` (true), `reports.disconnectAlertMinutes` (5), `reports.spend` (true; needs `OPENROUTER_API_KEY` in the gateway's environment), `reports.hour` (9).
+- `kickRecovery.absentMinutes` (3): with `helper.mode: always`, report when the bot has been missing from a channel this long. `kickRecovery.rejoin` (false): also make OpenClaw reconnect it (OpenClaw has no rejoin, so this touches `channels.irc.name`, which restarts its IRC connection).
+
+### Guard, quiet, privacy, Honcho
+
+- `guard.enabled` (true), `guard.perPersonPerMinute` (6), `guard.perChannelPerMinute` (15), `guard.loopTurns` (4) and `guard.loopFastSeconds` (5): another nick answering the bot within 5 seconds, 4 times running, is treated as a bot loop and ignored for `guard.loopBlockMinutes` (30). Owners are never limited.
+- `privacy.enabled` (true).
+- `honcho.enabled` (false), `honcho.peersFile`: for the [Honcho memory plugin](https://github.com/plastic-labs/openclaw-honcho), keep its sender map pointing every hostmask at one profile per nick (owners only from their own masks), and on "forget me" delete what Honcho learned about the person.
+- `honcho.forgetFacts` (true), `honcho.url`, `honcho.workspace`, `honcho.apiKeyFile`: the address, workspace and key default to the openclaw-honcho plugin's own `baseUrl`, `workspaceId` and `apiKey`.
+
+### Per channel
+
+`channels["#name"]`:
+
+- `instructions`: shown to the model only in that channel, e.g. `"This is a support channel for MyApp: be patient, link the docs, ask for the version."`
+- `welcome`: `true` or a message with `{nick}`, sent by the helper when someone joins (once a day per person; needs `helper.mode: always`).
+- `quietHours`: `{ "start": "23:00", "end": "07:00", "timeZone": "Europe/London", "mode": "silent" }`.
+- `log`, `karma`, `tells`, `birthdays`, `longReplies`: `false` to switch that off in this channel.
 
 ## How it decides
 
-For every line in a managed IRC channel:
+For every line in a managed channel:
 
-1. Lines from ignored nicks are dropped.
-2. A `/command` passes only if it's bare (`/new`, not `Echo: /new`) and comes from an owner mask. Commands aren't conversation, so they close that person's follow-up window rather than opening one.
-3. If the bot's nick starts or ends the line, it passes, and that person's follow-up window opens with a count of 0.
-4. Otherwise it passes as a follow-up only if the person's window is open, they're under the cap, and the line isn't aimed at someone else. "Aimed at someone else" means it opens with another nick (`dave: ...`), opens or ends with `, name`, or names someone right after a greeting or thanks (`thanks dave`, `hey carol`). A plain mention (`you seem to love carol`) still reaches the bot.
-5. Anything else is held back and kept in the missed-lines buffer.
+1. Lines from ignored nicks (and the bot's own fallback nicks) are dropped.
+2. Everyone else's line is logged (unless they opted out), karma is counted, and waiting messages are picked up.
+3. A `/command` passes only if it's bare and from an owner mask, and it closes that person's follow-up window.
+4. If the bot's nick starts or ends the line, it passes and opens the person's follow-up window.
+5. Otherwise it passes as a follow-up only while the window is open, under the cap, and not aimed at someone else: opening with another nick (`dave: ...`; with a colon any word counts except openers like `Note:`, with a comma only nicks seen in the channel, so `Wow, not bad` still reaches the bot), or naming someone after a greeting or thanks.
+6. Other plugins may let a line through (game answers, poll votes), and lines from someone with waiting messages always get through.
+7. Then quiet modes and the guard: a quieted channel only lets owners (and in `silent` mode, ops) through; rate limits and bot loops hold lines back.
 
-When the bot replies, the windows of everyone it named (by nick or alias) restart. If it named nobody, the last person who spoke to it gets the restart.
+Follow-up lines reach the model with a `[follow-up]` note asking it to answer `NO_REPLY` if the line isn't for it; OpenClaw suppresses that and the slot is given back. Replies are cleaned for IRC and screen readers, an identical reply to the same place within 30 seconds is dropped (OpenClaw can deliver a reply queued mid-turn twice), and `finalizeReplies` answers OpenClaw's `before_agent_finalize` hook so a chat answer that used a tool isn't replaced by its reply to a hidden "continue unfinished work" prompt.
 
-Follow-up lines reach the model with a short note saying the person didn't use the bot's name and that it should answer `NO_REPLY` if the line isn't for it. OpenClaw suppresses `NO_REPLY` replies, and the plugin gives that follow-up slot back.
+## Privacy
 
-## Persona instructions
+People can ask the bot (`irc_privacy`), or message the helper privately:
 
-The plugin decides which lines the bot sees. The bot still has to judge follow-ups, so add something like this to `SOUL.md`. It was tuned on Claude Haiku and scored 18 out of 18 on a follow-up judgement test.
+- `privacy`: what's kept and for how long.
+- `don't log me`: stop logging and remembering them, and clear what's kept.
+- `log me again`: opt back in.
+- `forget me`: clear what's kept (log lines and links, karma, quotes, waiting messages, reminders, birthday, time zone, and with Honcho every fact it learned about them and its identity mapping), and ask other plugins to forget them too.
 
-```text
-Sometimes you'll get a note marked [follow-up]: that person was just talking with you and didn't use your name this time. Before you answer one, ask yourself a single question: is this line talking TO me, or ABOUT me or to someone else?
-- Talking to you: a question for you, an answer to something you asked, a reaction to what you just said, teasing you, continuing your topic. Reply. If your last message asked them something, the follow-up is their answer, so always reply.
-- Talking about you: they refer to you by name or as "the bot" instead of "you". They're explaining you to someone else, so stay out of it and reply with exactly NO_REPLY.
-- Talking to someone else or to the whole room: answering another person, greeting someone, general chatter. Reply with exactly NO_REPLY.
-When it's genuinely unclear, reply briefly. A message that uses your name is always for you.
+An owner's nick can only be forgotten by that owner, from their own mask, so someone borrowing the nick can't wipe it.
 
-You may also be shown recent channel lines you weren't tagged in; use them as background so you know what's going on, but answer the message that's actually for you.
+Honcho keeps the raw conversation in one session per channel and can only delete a whole session, so a forgotten person's old lines stay there, but nothing more is learned from them once they've opted out and the facts drawn from them are gone. If Honcho can't be reached, owners get a report.
+
+### honcho-forget
+
+To look at or remove Honcho facts by hand (a wrong fact, or someone who asked an owner), run as the gateway's user:
+
+```sh
+node scripts/honcho-forget.mjs --peers                  # everyone, with fact counts
+node scripts/honcho-forget.mjs dave                     # dave's facts; nothing is deleted
+node scripts/honcho-forget.mjs dave --match "moving"    # only facts containing "moving"
+node scripts/honcho-forget.mjs dave --match "moving" --yes   # delete those
 ```
+
+It reads Honcho's address from the openclaw-honcho settings; `--url`, `--workspace` and `HONCHO_API_KEY` override them.
 
 ## Logs
 
-Every decision is logged by the gateway with the prefix `irc-followup:`:
+The gateway log has every decision with the prefix `irc-enhancements:`: `dispatch`, `skip` (with the reason), `hold` (quiet or guard), `let through by`, `dropped duplicate send`, and the helper's activity. `journalctl --user -u openclaw-gateway -f | grep irc-enhancements`
 
-- `irc-followup: dispatch alice direct: "Echo: hi"`
-- `irc-followup: dispatch alice follow-up 2/4: "and then what?"`
-- `irc-followup: skip alice: addressed to dave: "thanks dave"`
-- `irc-followup: follow-up slot returned for alice (NO_REPLY)`
+## For plugin authors
 
-Skips are only logged for people who have talked to the bot, so ordinary channel chatter stays out of the log. To watch live:
+Four shared hooks, no imports needed:
 
-```sh
-journalctl --user -u openclaw-gateway -f | grep irc-followup
+```js
+// Let specific lines through the gate (return false, true, or a note for the model):
+(globalThis[Symbol.for("openclaw.irc-enhancements.passThrough")] ??= new Map())
+  .set("my-plugin", ({ chan, nick, senderId, text }) => myGameIsOpen(chan) && /^[a-d]$/i.test(text) && "[my game] Check the answer.");
+
+// Speak through the helper nick (rejects if the helper is off):
+await globalThis[Symbol.for("openclaw.irc-enhancements.send")]?.([{ to: "#chan", text: "Poll closed: pizza wins." }]);
+
+// Forget a person when they ask ("forget me"); return a short description of what was removed:
+(globalThis[Symbol.for("openclaw.irc-enhancements.forget")] ??= new Map()).set("my-plugin", (nick) => removeEverythingAbout(nick));
+
+// Tell link history what a shared link is:
+globalThis[Symbol.for("openclaw.irc-enhancements.linkTitle")]?.("https://example.org/", "Example Domain");
 ```
+
+To see every line yourself, register `before_dispatch` with a `priority` above 0 and don't return `handled`.
 
 ## Testing
 
-The decision logic in `gate.js` has no OpenClaw dependencies:
-
-```sh
-node test/gate.test.mjs
-```
+`sh scripts/test-all.sh` runs the tests with plain Node (no OpenClaw needed), including a fake IRC server for the helper connection.
 
 ## Limits
 
-- One bot nick and one set of rules for every IRC network the bot is on. Channels with the same name on two networks share follow-up state.
-- Follow-up windows live in memory, so they reset when the gateway restarts or the plugin reloads.
-- It can't see raw IRC events (joins, kicks, nick changes). It learns who's in a channel from who speaks.
-- If the bot's nick gets changed by a nick collision, it won't hear the new nick until the config matches. Registering the nick with NickServ avoids this.
+- One bot nick and one set of rules per gateway; channels with the same name on two networks share state.
+- Follow-up windows live in memory: they survive a plugin reload (a config change or an update) but not a gateway restart.
+- Presence needs `helper.mode: always` (a second nick in the channel); without it, "seen" only knows what people said.
+- OpenClaw has no rejoin after a kick; `kickRecovery.rejoin` works around that by restarting its IRC connection.
+
+## Optional: send proactive messages on the bot's own connection
+
+OpenClaw's IRC plugin sends anything that isn't a reply (scheduled checks, cron jobs, the message tool) over a fresh, one-off connection. While the bot is online that connection can't use its nick, so those messages arrive from `Bot_`. [`scripts/irc-live-send.mjs`](scripts/irc-live-send.mjs) patches the installed IRC plugin to use the bot's live connection instead, when it's up and the target is a DM or one of its channels. It's safe to run repeatedly and changes nothing if OpenClaw's code has moved on (it logs why). OpenClaw updates overwrite it, so run it before every gateway start, for example with a systemd drop-in:
+
+```ini
+# ~/.config/systemd/user/openclaw-gateway.service.d/local-patches.conf
+[Service]
+ExecStartPre=-/usr/bin/node /path/to/irc-live-send.mjs
+```
+
+Without the patch, chat-utils' `check_later` has the helper nick post a short line for the bot to answer, so replies still come from the bot's own nick.
+
+Both the bot (with the patch) and the helper mark themselves as bots when they connect, with user mode `+B`, which UnrealIRCd, InspIRCd and others advertise as `BOT=B`: WHOIS then says it's a bot, and IRCv3 clients can tag its messages. Set `botMode` to other modes for your server, or to `""` to turn it off.
+
+## Upgrading from irc-followup 1.x
+
+The plugin id is now `irc-enhancements`. Install it as above, move your settings from `plugins.entries.irc-followup.config` to `plugins.entries.irc-enhancements.config` (every 1.x setting means the same thing), then `openclaw plugins disable irc-followup`. The old GitHub URL redirects here.
+
+## Works with
+
+Optional companions in [openclaw-chat-plugins](https://github.com/CatsAreCool710/openclaw-chat-plugins), each working on any OpenClaw channel:
+
+- [chat-games](https://github.com/CatsAreCool710/openclaw-chat-plugins/tree/main/packages/chat-games): dice, magic 8-ball, trivia with lasting scores, hangman, wordle, unscramble and polls. On IRC, plain answers and votes reach the bot while a game is open, and poll results are announced by the helper.
+- [chat-utils](https://github.com/CatsAreCool710/openclaw-chat-plugins/tree/main/packages/chat-utils): calculator, units, time zones, countdowns, moon phase and host status.
+- [chat-links](https://github.com/CatsAreCool710/openclaw-chat-plugins/tree/main/packages/chat-links): page and YouTube titles for shared links (also kept in link history), and YouTube transcripts.
+- [chat-notes](https://github.com/CatsAreCool710/openclaw-chat-plugins/tree/main/packages/chat-notes): remember and forget facts about people; honours "forget me".
+- [Skills](https://github.com/CatsAreCool710/openclaw-chat-plugins/tree/main/skills): weather, aurora and earthquakes, sun and tides, space, news, Wikipedia, dictionaries, wordplay, accessibility news, Android, Linux and tech lookups, music, TV and books, food, holidays, stocks, sports and more.
+
+Also useful: OpenClaw's key-free [DuckDuckGo search plugin](https://www.npmjs.com/package/@openclaw/duckduckgo-plugin) (the skills and the persona's "catch the references" rule rely on web search) and the [Honcho memory plugin](https://github.com/plastic-labs/openclaw-honcho).
 
 ## License
 

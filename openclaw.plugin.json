@@ -1,25 +1,389 @@
 {
-  "id": "irc-followup",
-  "name": "IRC Follow-up",
-  "description": "IRC conversation gate for OpenClaw bots: nick at the start or end of a line, follow-up windows, ignore list, missed-line context, and reply cleanup.",
-  "activation": { "onStartup": true },
+  "id": "irc-enhancements",
+  "name": "IRC Enhancements",
+  "description": "IRC conversation gate (nick at start or end of a line, follow-ups, ignore list), channel log, a helper nick for reminders, presence and reports, flood and loop protection, quiet modes, privacy and per-channel instructions.",
+  "activation": {
+    "onStartup": true
+  },
+  "contracts": {
+    "tools": [
+      "irc_seen",
+      "irc_search",
+      "irc_catchup",
+      "irc_tell",
+      "irc_quote_add",
+      "irc_quote",
+      "irc_karma",
+      "channel_stats",
+      "irc_quote_delete",
+      "remind",
+      "reminders",
+      "birthday_set",
+      "birthdays",
+      "irc_who",
+      "irc_quiet",
+      "irc_privacy",
+      "irc_guard",
+      "irc_links",
+      "person_time"
+    ]
+  },
   "configSchema": {
     "type": "object",
     "additionalProperties": false,
     "properties": {
-      "nick": { "type": "string" },
-      "ignoredNicks": { "type": "array", "items": { "type": "string" } },
-      "ownerMasks": { "type": "array", "items": { "type": "string" } },
-      "followupSeconds": { "type": "number", "minimum": 0 },
-      "followupMax": { "type": "integer", "minimum": 0 },
-      "interruptSeconds": { "type": "number", "minimum": 0 },
-      "bufferLines": { "type": "integer", "minimum": 0 },
+      "nick": {
+        "type": "string"
+      },
+      "ignoredNicks": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Plain nicks, wildcards (* and ?) or /regex/"
+      },
+      "ownerMasks": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "followupSeconds": {
+        "type": "number",
+        "minimum": 0
+      },
+      "followupMax": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "interruptSeconds": {
+        "type": "number",
+        "minimum": 0
+      },
+      "bufferLines": {
+        "type": "integer",
+        "minimum": 0
+      },
       "aliases": {
         "type": "object",
-        "additionalProperties": { "type": "array", "items": { "type": "string" } }
+        "additionalProperties": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
       },
-      "sanitize": { "type": "boolean" },
-      "garbledReply": { "type": "string" }
+      "sanitize": {
+        "type": "boolean"
+      },
+      "garbledReply": {
+        "type": "string"
+      },
+      "finalizeReplies": {
+        "type": "boolean"
+      },
+      "dropDuplicates": {
+        "type": "boolean"
+      },
+      "dataDir": {
+        "type": "string"
+      },
+      "timeZone": {
+        "type": "string"
+      },
+      "reportTo": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      },
+      "openclawBin": {
+        "type": "string"
+      },
+      "reports": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "disconnects": {
+            "type": "boolean"
+          },
+          "disconnectAlertMinutes": {
+            "type": "number",
+            "minimum": 0
+          },
+          "spend": {
+            "type": "boolean"
+          },
+          "hour": {
+            "type": "number",
+            "minimum": 0
+          }
+        }
+      },
+      "log": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "days": {
+            "type": "number",
+            "minimum": 0
+          }
+        }
+      },
+      "helper": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "off",
+              "visit",
+              "linger",
+              "always"
+            ]
+          },
+          "nick": {
+            "type": "string"
+          },
+          "channels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "defaultChannel": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "port": {
+            "type": "number",
+            "minimum": 0
+          },
+          "tls": {
+            "type": "boolean"
+          },
+          "nickservPasswordFile": {
+            "type": "string"
+          },
+          "lingerMinutes": {
+            "type": "number",
+            "minimum": 0
+          },
+          "maxRemindersPerPerson": {
+            "type": "number",
+            "minimum": 0
+          },
+          "maxReminderDays": {
+            "type": "number",
+            "minimum": 0
+          },
+          "birthdayHour": {
+            "type": "number",
+            "minimum": 0
+          },
+          "holdMinutes": {
+            "type": "number",
+            "description": "Longest a game (or other plugin) can keep the helper in a channel without activity (default 40)."
+          },
+          "sendAs": {
+            "type": "string",
+            "enum": [
+              "bot",
+              "helper"
+            ],
+            "description": "Who sends reminders, reports, game tiles and the like: the bot itself (default; needs scripts/irc-live-send.mjs, falls back to the helper) or always the helper nick."
+          }
+        }
+      },
+      "guard": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "perPersonPerMinute": {
+            "type": "number",
+            "minimum": 0
+          },
+          "perChannelPerMinute": {
+            "type": "number",
+            "minimum": 0
+          },
+          "loopTurns": {
+            "type": "number",
+            "minimum": 0
+          },
+          "loopFastSeconds": {
+            "type": "number",
+            "minimum": 0
+          },
+          "loopBlockMinutes": {
+            "type": "number",
+            "minimum": 0
+          }
+        }
+      },
+      "privacy": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      },
+      "honcho": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "peersFile": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string",
+            "description": "Honcho's address. Defaults to the openclaw-honcho plugin's baseUrl."
+          },
+          "workspace": {
+            "type": "string",
+            "description": "Honcho workspace. Defaults to the openclaw-honcho plugin's workspaceId."
+          },
+          "apiKeyFile": {
+            "type": "string",
+            "description": "File holding a Honcho API key, if your Honcho requires one. Defaults to the openclaw-honcho plugin's apiKey."
+          },
+          "forgetFacts": {
+            "type": "boolean",
+            "description": "On \"forget me\", delete every fact Honcho learned about the person (default true)."
+          }
+        }
+      },
+      "kickRecovery": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "rejoin": {
+            "type": "boolean"
+          },
+          "absentMinutes": {
+            "type": "number",
+            "minimum": 0
+          }
+        }
+      },
+      "features": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "boolean"
+        }
+      },
+      "channels": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "instructions": {
+              "type": "string",
+              "description": "Extra instructions shown to the model only in this channel"
+            },
+            "welcome": {
+              "description": "Greet people who join (true, or a message with {nick}); needs helper.mode always",
+              "oneOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "quietHours": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "start": {
+                  "type": "string"
+                },
+                "end": {
+                  "type": "string"
+                },
+                "timeZone": {
+                  "type": "string"
+                },
+                "mode": {
+                  "type": "string",
+                  "enum": [
+                    "silent",
+                    "owners"
+                  ]
+                }
+              }
+            },
+            "log": {
+              "type": "boolean"
+            },
+            "karma": {
+              "type": "boolean"
+            },
+            "tells": {
+              "type": "boolean"
+            },
+            "birthdays": {
+              "type": "boolean"
+            },
+            "longReplies": {
+              "type": "boolean"
+            }
+          }
+        }
+      },
+      "timeZones": {
+        "type": "boolean",
+        "description": "Per-person time zones (person_time tool); reminders and birthdays use them. Default true."
+      },
+      "longReplies": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "maxChars": {
+            "type": "number",
+            "description": "Longest part sent at once (default 650: two IRC lines with the hint)."
+          },
+          "keepMinutes": {
+            "type": "number",
+            "description": "How long the rest waits for \"more\" (default 15)."
+          }
+        }
+      },
+      "botMode": {
+        "type": "string",
+        "description": "User modes that mark a connection as a bot, set on the bot's own live connection (with the live-send patch) and the helper's when they connect. Default \"+B\" (UnrealIRCd, InspIRCd and others advertise it as BOT=B); \"\" turns it off."
+      },
+      "followupNudge": {
+        "type": "boolean",
+        "description": "On someone's last follow-up (followupMax), the bot ends its reply with a light nudge that they can say its name to keep chatting (default true)."
+      },
+      "recentPartnerMinutes": {
+        "type": "number",
+        "description": "Someone who talked with the bot within this many minutes (default 15) and asks a question right after its reply gets their follow-up window back."
+      },
+      "reactSeconds": {
+        "type": "number",
+        "description": "How soon after the bot's reply such a question counts (default 60 seconds)."
+      }
     }
   }
 }
