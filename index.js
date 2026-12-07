@@ -27,6 +27,7 @@ import { ChannelFeed, NOISE_PATTERNS } from "./lib/honchofeed.js";
 import { sendIrcOnce } from "./lib/ircsend.js";
 import { IrcClient } from "./lib/ircclient.js";
 import { Presence } from "./lib/presence.js";
+import { SelfOps } from "./lib/selfops.js";
 import { Guard } from "./lib/guard.js";
 import { Quiet } from "./lib/quiet.js";
 import { Privacy, POLICY } from "./lib/privacy.js";
@@ -252,11 +253,28 @@ export default definePluginEntry({
       try { c.__sendLine(`NICK ${nick}`); log.info?.(`${ID}: on fallback nick ${cur}; asking for ${nick} back`); }
       catch (e) { log.warn?.(`${ID}: couldn't ask for ${nick} back: ${e.message}`); }
     };
+    // The bot's own channel status, from its own connection (needs scripts/irc-line-hook.mjs): asks
+    // for each channel's member list when it first hooks a connection, then follows mode changes.
+    const selfOps = new SelfOps({ onChange: (chan, op) => log.info?.(`${ID}: ${op ? "I'm an operator" : "I'm not an operator"} in ${chan}`) });
+    const HOOK_OFF = Symbol.for("openclaw.irc-enhancements.lineHookOff");
+    try { globalThis[HOOK_OFF]?.(); } catch {} // a reload drops the previous listener
+    globalThis[HOOK_OFF] = null;
+    let hookedClient = null;
+    const hookBot = () => {
+      const c = liveBot();
+      if (!c || c === hookedClient || typeof c.__onLine !== "function") return;
+      try { globalThis[HOOK_OFF]?.(); } catch {}
+      hookedClient = c;
+      selfOps.reset();
+      globalThis[HOOK_OFF] = c.__onLine((line, me) => selfOps.line(line, me));
+      for (const ch of botChannels()) { try { c.__sendLine(`NAMES ${ch}`); } catch {} }
+      log.info?.(`${ID}: following my own channel status`);
+    };
     const MARK_TIMER = Symbol.for("openclaw.irc-enhancements.botModeTimer");
     clearInterval(globalThis[MARK_TIMER]); // a reload replaces the previous watcher
     globalThis[MARK_TIMER] = null;
-    setTimeout(() => { markBot(); reclaimNick(); }, 2000).unref?.();
-    globalThis[MARK_TIMER] = setInterval(() => { markBot(); reclaimNick(); }, 15_000);
+    setTimeout(() => { markBot(); reclaimNick(); hookBot(); }, 2000).unref?.();
+    globalThis[MARK_TIMER] = setInterval(() => { markBot(); reclaimNick(); hookBot(); }, 15_000);
     globalThis[MARK_TIMER].unref?.();
     const botChannels = () => (ircConf().channels ?? []).map(low);
     // can the bot itself deliver all of these? (channels must be ones it sits in)
@@ -342,7 +360,9 @@ export default definePluginEntry({
       if (!/^[#&][^\s,:\0]{1,49}$/.test(c) || !botChannels().includes(low(c))) return { ok: false, why: "not one of my channels" };
       if (!/^[A-Za-z0-9_\-\[\]\^{}|`]{1,30}$/.test(n) || low(n) === low(nick) || low(n) === low(helperNick ?? "")) return { ok: false, why: "not a nick I can kick" };
       if (!["bomb"].includes(game)) return { ok: false, why: "not a game that kicks" };
-      if (!presence.isOp(c, nick)) return { ok: false, why: "I'm not an operator there" };
+      // my own connection knows best; the helper's view (when it's there) otherwise
+      const op = hookedClient && selfOps.known(c) ? selfOps.isOp(c) : presence.isOp(c, nick);
+      if (!op) return { ok: false, why: "I'm not an operator there" };
       const now = Date.now();
       if (now - (kickedAt.get(`chan ${low(c)}`) ?? 0) < 20_000 || now - (kickedAt.get(`nick ${low(n)}`) ?? 0) < 5 * 60_000) return { ok: false, why: "too soon" };
       const bot = liveBot();

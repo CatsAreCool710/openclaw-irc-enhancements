@@ -201,11 +201,16 @@ Two small scripts patch the installed IRC plugin. Each is safe to run repeatedly
 [Service]
 ExecStartPre=-/usr/bin/node /path/to/openclaw-irc-enhancements/scripts/irc-live-send.mjs
 ExecStartPre=-/usr/bin/node /path/to/openclaw-irc-enhancements/scripts/irc-actions.mjs
+ExecStartPre=-/usr/bin/node /path/to/openclaw-irc-enhancements/scripts/irc-line-hook.mjs
 ```
 
 ### Real /me actions
 
 OpenClaw strips IRC control characters from everything it sends, so a reply written as `/me waves` reaches the channel as literal text. [`scripts/irc-actions.mjs`](scripts/irc-actions.mjs) makes a reply that starts with `/me ` (or `ACTION `) go out as a real action (`* Bot waves`), split like normal lines when it's long. `` `slap `` turns itself on only when this patch is in; `slap.enabled` overrides that. Tell the bot it can do actions in its persona (see the [persona guide](docs/persona.md)).
+
+### The bot's own channel status
+
+[`scripts/irc-line-hook.mjs`](scripts/irc-line-hook.mjs) lets this plugin listen, read only, to the lines the bot's own connection receives. From them it follows the bot's own status in each of its channels (the member list on join, mode changes, kicks), so it knows whether the bot is an operator there, without the helper nick in the channel. It logs each change ("I'm an operator in #chan"). chat-games' hardcore bomb kicks need it: without it, or when the bot isn't an operator, nobody is kicked. The patch only adds code, with its own marker, so it never disturbs the other local patches on the same file; run it after them.
 
 ### Proactive messages on the bot's own connection
 

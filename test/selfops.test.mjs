@@ -1,0 +1,58 @@
+// The bot's own channel status from its own connection's lines.
+import { SelfOps } from "../lib/selfops.js";
+
+let fails = 0;
+const ok = (c, l) => { console.log(`  ${c ? "OK " : "BAD"} ${l}`); if (!c) fails++; };
+// the same parser shape OpenClaw's IRC client hands over
+function parse(raw) {
+  let cur = raw, prefix;
+  if (cur.startsWith(":")) { const i = cur.indexOf(" "); prefix = cur.slice(1, i); cur = cur.slice(i + 1); }
+  const sp = cur.indexOf(" ");
+  const command = sp < 0 ? cur : cur.slice(0, sp);
+  cur = sp < 0 ? "" : cur.slice(sp + 1);
+  const params = []; let trailing;
+  while (cur) { cur = cur.trimStart(); if (cur.startsWith(":")) { trailing = cur.slice(1); break; } const i = cur.indexOf(" "); if (i < 0) { params.push(cur); break; } params.push(cur.slice(0, i)); cur = cur.slice(i + 1); }
+  return { prefix, command, params, trailing };
+}
+const changes = [];
+const S = new SelfOps({ onChange: (c, op) => changes.push(`${c} ${op}`) });
+const feed = (raw, me = "Delaney") => S.line(parse(raw), me);
+
+feed(":irc.example 005 Delaney PREFIX=(qaohv)~&@%+ CHANMODES=beI,k,l,imnpst :are supported");
+feed(":Delaney!d@h JOIN #a11y-offtopic");
+ok(S.known("#a11y-offtopic") && !S.isOp("#a11y-offtopic"), "joined, not an op yet");
+feed(":irc.example 353 Delaney = #a11y-offtopic :@Jeremiah +Caitybug Delaney danestange");
+ok(!S.isOp("#a11y-offtopic"), "the names list: no prefix on me");
+feed(":ChanServ!s@services MODE #a11y-offtopic +o Delaney");
+ok(S.isOp("#A11Y-offtopic"), "opped (and channel names aren't case sensitive)");
+feed(":Jeremiah!j@h MODE #a11y-offtopic +b-o *!*@spam Delaney");
+ok(!S.isOp("#a11y-offtopic"), "a ban with an argument before it, then deopped");
+feed(":Jeremiah!j@h MODE #a11y-offtopic +lo 20 :Delaney");
+ok(S.isOp("#a11y-offtopic"), "+l takes an argument when set; the nick as a trailing part");
+feed(":Jeremiah!j@h MODE #a11y-offtopic -lv Delaney");
+ok(S.isOp("#a11y-offtopic"), "-l takes no argument; -v leaves op alone");
+feed(":Jeremiah!j@h MODE #a11y-offtopic -o Caitybug");
+ok(S.isOp("#a11y-offtopic"), "someone else's mode");
+feed(":irc.example 482 Delaney #a11y-offtopic :You're not a channel operator");
+ok(!S.isOp("#a11y-offtopic"), "the server says no: believe it");
+feed(":irc.example 353 Delaney = #a11y-offtopic :~@Delaney!d@h Jeremiah");
+ok(S.isOp("#a11y-offtopic"), "multi-prefix and userhost-in-names");
+feed(":Jeremiah!j@h KICK #a11y-offtopic Delaney :out");
+ok(!S.known("#a11y-offtopic") && !S.isOp("#a11y-offtopic"), "kicked: unknown again");
+feed(":Delaney!d@h JOIN :#other");
+feed(":irc.example 353 Delaney @ #other :%Delaney");
+ok(S.isOp("#other"), "half-op counts");
+feed(":Delaney!d@h PART #other");
+ok(!S.known("#other"), "parted");
+feed(":X!x@h MODE #never +o Delaney");
+ok(!S.known("#never"), "a channel I'm not in stays unknown");
+feed(":irc.example 005 Delaney PREFIX=(ov)@+ :are supported");
+feed(":Delaney!d@h JOIN #p");
+feed(":irc.example 353 Delaney = #p :~Delaney");
+ok(!S.isOp("#p"), "a server without ~ doesn't make ~ an op prefix");
+ok(changes.includes("#a11y-offtopic true") && changes.includes("#a11y-offtopic false"), changes.join(", "));
+S.line(null); S.line({}); S.line({ command: "MODE", params: [] });
+ok(true, "junk is ignored");
+
+console.log(fails ? `${fails} FAILED` : "all selfops tests passed");
+process.exit(fails ? 1 : 0);
