@@ -32,7 +32,7 @@ import { Quiet } from "./lib/quiet.js";
 import { Privacy, POLICY } from "./lib/privacy.js";
 import { PersonZones, localTime } from "./lib/zones.js";
 import { MoreBuffer } from "./lib/more.js";
-import { splitChatty, typingDelayMs } from "./lib/split.js";
+import { splitChatty, splitGameLine, typingDelayMs } from "./lib/split.js";
 import { slapNote, SlapLimit, SLAP_RE } from "./lib/slap.js";
 import { chanFor, isOwner as ownerOf, IRC_FOLLOWUP_PASS as PASS, HELPER_SEND } from "./lib/util.js";
 
@@ -751,6 +751,11 @@ export default definePluginEntry({
       let parts = null;
       if (chan && clean && clean === beforeMore && !fixed && !whole && cfg.splitReplies?.enabled !== false && on(chan, "splitReplies") && botCanSend([{ to: event.to }])) {
         const p = splitChatty(clean, { minChars: cfg.splitReplies?.minChars ?? 140, maxParts: cfg.splitReplies?.maxParts ?? 3 });
+        if (p.length > 1) parts = p;
+      }
+      // game text may take two lines, broken at a sentence end (OpenClaw itself would cut mid-sentence)
+      if (!parts && chan && clean && clean === beforeMore && (fixed || whole) && !/^(?:\/me\s|ACTION\s)/i.test(clean) && botCanSend([{ to: event.to }])) {
+        const p = splitGameLine(clean, cfg.splitReplies?.gameLineChars ?? 350);
         if (p.length > 1) parts = p;
       }
       if (chan) {
