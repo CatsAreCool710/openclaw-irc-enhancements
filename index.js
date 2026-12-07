@@ -46,8 +46,11 @@ const HELPER_CLIENT = Symbol.for("openclaw.irc-enhancements.helperClient");
 const HONCHO_FEED = Symbol.for("openclaw.irc-enhancements.honchoFeed");
 // Lines the helper posts to start a bot turn for another plugin: Map token -> { note, for, id, expires }.
 const HELPER_TRIGGERS = Symbol.for("openclaw.irc-enhancements.helperTriggers");
-// Plugins that fix the bot's outgoing text before cleanup: Map id -> ({ chan, to, text }) => text | undefined.
+// Plugins that fix the bot's outgoing text before cleanup: Map id -> ({ chan, to, text }) => text | { text?, whole } | undefined.
+// whole: the line carries game text, so it's never split into several lines.
 const OUTGOING_FIXERS = Symbol.for("openclaw.irc-enhancements.outgoing");
+// tells plugins they may return { text, whole } (older versions only took a string)
+globalThis[Symbol.for("openclaw.irc-enhancements.outgoingWhole")] = true;
 const CHANNEL = "irc";
 const nickOf = (senderId) => String(senderId ?? "").split("!")[0];
 const chanOf = (v) => {
@@ -703,10 +706,16 @@ export default definePluginEntry({
       // plugin's message_sending hook the original text, so this keeps them from overriding each other.
       let text = event.content;
       let fixed = false; // a game fixed the text: send it as it is, never split
+      let whole = false; // a game says this line carries its text: keep it in one line
       const fixers = globalThis[OUTGOING_FIXERS];
       if (fixers instanceof Map) for (const [id, fn] of fixers) {
-        try { const r = fn({ chan, to: event.to, text, runId: ctx?.runId }); if (typeof r === "string" && r !== text) { text = r; fixed = true; log.info?.(`${ID}: outgoing text fixed by ${id}`); } }
-        catch (e) { log.warn?.(`${ID}: outgoing fixer ${id} failed: ${e}`); }
+        try {
+          // a fixer returns new text, or { text, whole } (text optional) to also keep the line whole
+          const r = fn({ chan, to: event.to, text, runId: ctx?.runId });
+          const rt = typeof r === "string" ? r : typeof r?.text === "string" ? r.text : null;
+          if (r && typeof r === "object" && r.whole) whole = true;
+          if (rt != null && rt !== text) { text = rt; fixed = true; log.info?.(`${ID}: outgoing text fixed by ${id}`); }
+        } catch (e) { log.warn?.(`${ID}: outgoing fixer ${id} failed: ${e}`); }
       }
       const now = Date.now();
       if (chan && cfg.followupNudge !== false) {
@@ -740,7 +749,7 @@ export default definePluginEntry({
       // chatty replies go out as a few short lines with typing pauses ("splitReplies" feature);
       // only when the bot can send the later lines itself, and never game output or "more" answers
       let parts = null;
-      if (chan && clean && clean === beforeMore && !fixed && cfg.splitReplies?.enabled !== false && on(chan, "splitReplies") && botCanSend([{ to: event.to }])) {
+      if (chan && clean && clean === beforeMore && !fixed && !whole && cfg.splitReplies?.enabled !== false && on(chan, "splitReplies") && botCanSend([{ to: event.to }])) {
         const p = splitChatty(clean, { minChars: cfg.splitReplies?.minChars ?? 140, maxParts: cfg.splitReplies?.maxParts ?? 3 });
         if (p.length > 1) parts = p;
       }
