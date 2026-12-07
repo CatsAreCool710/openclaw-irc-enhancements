@@ -375,8 +375,8 @@ export default definePluginEntry({
       if (!/^[#&][^\s,:\0]{1,49}$/.test(c) || !botChannels().includes(low(c))) return { ok: false, why: "not one of my channels" };
       if (!/^[A-Za-z0-9_\-\[\]\^{}|`]{1,30}$/.test(n) || low(n) === low(nick) || low(n) === low(helperNick ?? "")) return { ok: false, why: "not a nick I can kick" };
       if (!["bomb", "pukupine"].includes(game)) return { ok: false, why: "not a game that kicks" };
-      // my own connection knows best (my rank and theirs); the helper's view otherwise
-      const can = hookedClient ? selfOps.canKick(c, n) : null;
+      // my own op status, from my own connection (the helper's view otherwise); their rank is the server's call
+      const can = hookedClient ? selfOps.canKick(c) : null;
       if (can && !can.ok) return can;
       if (!can && !presence.isOp(c, nick)) return { ok: false, why: "I'm not an operator there" };
       const now = Date.now();
