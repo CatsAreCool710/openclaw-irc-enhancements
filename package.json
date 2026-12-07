@@ -1,6 +1,6 @@
 {
   "name": "irc-enhancements",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Makes an OpenClaw IRC bot good company: conversation gate, channel log, helper nick (reminders, presence, reports), flood and loop protection, quiet modes, privacy, per-channel instructions.",
   "type": "module",
   "license": "MIT",

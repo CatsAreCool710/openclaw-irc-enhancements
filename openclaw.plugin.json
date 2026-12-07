@@ -9,6 +9,7 @@
     "tools": [
       "irc_seen",
       "irc_search",
+      "irc_about",
       "irc_catchup",
       "irc_tell",
       "irc_quote_add",
@@ -56,6 +57,11 @@
         "type": "integer",
         "minimum": 0
       },
+      "hushMinutes": {
+        "type": "number",
+        "minimum": 0,
+        "description": "After an owner says hush/stfu to the bot, only lines naming it get through for this long (default 10, 0 = just close the follow-ups)."
+      },
       "interruptSeconds": {
         "type": "number",
         "minimum": 0
@@ -63,6 +69,11 @@
       "bufferLines": {
         "type": "integer",
         "minimum": 0
+      },
+      "burstSeconds": {
+        "type": "number",
+        "minimum": 0,
+        "description": "A line from the same person this soon after their last one, before the bot replies, joins that line instead of starting a second reply (default 4, 0 = off)."
       },
       "aliases": {
         "type": "object",
@@ -79,10 +90,20 @@
       "garbledReply": {
         "type": "string"
       },
+      "stockOpeners": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        },
+        "description": "Words cut from the very start of a reply when the model keeps opening with them, e.g. [\"Ha\", \"Oh\", \"Fair enough\"]. Only when followed by a comma, full stop, ! or dash and more text (default none)."
+      },
       "finalizeReplies": {
         "type": "boolean"
       },
       "dropDuplicates": {
+        "type": "boolean"
+      },
+      "dropMaintenanceNotices": {
         "type": "boolean"
       },
       "dataDir": {
@@ -130,6 +151,25 @@
           "days": {
             "type": "number",
             "minimum": 0
+          },
+          "linkSearch": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Search link history by meaning with a local Ollama embedding model",
+            "properties": {
+              "enabled": {
+                "type": "boolean"
+              },
+              "embedUrl": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string"
+              },
+              "minScore": {
+                "type": "number"
+              }
+            }
           }
         }
       },
@@ -264,6 +304,14 @@
           "forgetFacts": {
             "type": "boolean",
             "description": "On \"forget me\", delete every fact Honcho learned about the person (default true)."
+          },
+          "channelLines": {
+            "type": "boolean",
+            "description": "Send channel lines that don't reach the bot to Honcho as well (one session per channel, batched, chatter like \"lol\" or single letters left out), so it learns about people from everything they say. Default true; needs forgetFacts on."
+          },
+          "agentPeer": {
+            "type": "string",
+            "description": "The bot's own Honcho peer id, which observes the channel lines (default \"agent-main\", as openclaw-honcho names the main agent)."
           }
         }
       },
@@ -376,6 +424,11 @@
         "type": "boolean",
         "description": "On someone's last follow-up (followupMax), the bot ends its reply with a light nudge that they can say its name to keep chatting (default true)."
       },
+      "nudgeGapMinutes": {
+        "type": "number",
+        "minimum": 1,
+        "description": "At most one \"say my name to keep chatting\" nudge per person in this many minutes (default 20). A nudge the bot adds on any other reply is cut before sending."
+      },
       "recentPartnerMinutes": {
         "type": "number",
         "description": "Someone who talked with the bot within this many minutes (default 15) and asks a question right after its reply gets their follow-up window back."
@@ -383,6 +436,47 @@
       "reactSeconds": {
         "type": "number",
         "description": "How soon after the bot's reply such a question counts (default 60 seconds)."
+      },
+      "splitReplies": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Chatty replies of a few sentences go out as 2-3 short lines with typing pauses. Per channel: features.splitReplies / channels[...] off.",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "minChars": {
+            "type": "number",
+            "description": "Replies shorter than this stay one line (default 140)."
+          },
+          "maxParts": {
+            "type": "number",
+            "description": "At most this many lines (default 3)."
+          },
+          "msPerChar": {
+            "type": "number",
+            "description": "Typing pause per character of the next line, 1.2 to 5 s (default 30)."
+          }
+        }
+      },
+      "slap": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "`slap nick: the bot picks something to slap them with and does it as a real /me action; slapping the bot gets the asker slapped back.",
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "The `slap command. Needs real /me actions (scripts/irc-actions.mjs); default: on when that patch is applied, off otherwise."
+          },
+          "channelGapSeconds": {
+            "type": "number",
+            "description": "At most one slap per channel this often (default 5)."
+          },
+          "perPersonPerMinute": {
+            "type": "number",
+            "description": "Slaps one person may ask for per minute (default 3)."
+          }
+        }
       }
     }
   }

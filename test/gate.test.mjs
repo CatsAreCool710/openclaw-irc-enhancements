@@ -1,5 +1,5 @@
 // Run with: node test/gate.test.mjs
-import { IrcFollowupGate, sanitizeReply, DEFAULTS } from "../lib/gate.js";
+import { IrcFollowupGate, sanitizeReply, stripNameNudge, DEFAULTS } from "../lib/gate.js";
 
 const ALICE = "alice!alice@example.org";
 const CAROL = "carol!carol@example.net";
@@ -129,6 +129,8 @@ send(g, "bob", "random chatter"); send(g, "spambot", "spam");
 const m = g.takeMissed("#c");
 ok(m.length === 1 && m[0].nick === "bob", "buffer holds bob's line, not the ignored nick's");
 ok(g.takeMissed("#c").length === 0, "buffer clears after it is read");
+send(g, "Bob", "Mixed case nick");
+ok(g.takeMissed("#c")[0]?.nick === "Bob", "buffer keeps the nick as written");
 
 console.log("no nick configured");
 ok(new IrcFollowupGate({}).inbound({ nick: "bob", senderId: "bob!x@y", chan: "#c", text: "hello", now: 1 }).pass,
@@ -148,6 +150,67 @@ for (const [inp, want] of [
 ]) {
   const out = sanitizeReply(inp, { nick: "Echo" });
   ok(out === want, `${JSON.stringify(inp)} -> ${JSON.stringify(out)}`);
+}
+
+console.log("stripNameNudge");
+for (const [inp, text, nudge] of [
+  ["Ha, guilty as charged. That's the good part. Holler my name if you want to keep going.", "Ha, guilty as charged. That's the good part.", "Holler my name if you want to keep going."],
+  ["Six hours of nap is a cat's full-time job. Say my name if you want to keep chatting, danestange.", "Six hours of nap is a cat's full-time job.", "Say my name if you want to keep chatting, danestange."],
+  ["Sure thing. You can use my name anytime!", "Sure thing.", "You can use my name anytime!"],
+  ["My name is Juniper, and I live on Stormux.", "My name is Juniper, and I live on Stormux.", ""],
+  ["Say my name if you want to keep chatting.", "Say my name if you want to keep chatting.", ""],
+  ["That's it. Just tag the bot.", "That's it. Just tag the bot.", ""],
+  ["Search done. Nobody used my name in the logs today.", "Search done. Nobody used my name in the logs today.", ""],
+]) {
+  const r = stripNameNudge(inp);
+  ok(r.text === text && r.nudge === nudge, `nudge: ${JSON.stringify(inp)} -> ${JSON.stringify(r)}`);
+}
+
+console.log("hush");
+{
+  const g = new IrcFollowupGate(cfg);
+  for (const [line, want] of [
+    ["hush", true], ["Echo: stfu", true], ["echo shoosh", true], ["stfu echo", true], ["ok shut up please", true], ["shhh", true],
+    ["Echo, be quiet!", true], ["zip it bot", true], ["Echo: stop talking", true], ["hush lol", true],
+    ["be quiet for an hour", false], ["don't shush me", false], ["Echo: shut up and tell me the weather", false], ["quiet day today", false],
+    ["Echo: what does stfu mean?", false], ["", false],
+    // the hush as the last sentence or clause (from the logs)
+    ["I wish. I'm done now. Hush.", true], ["Thanks, now hush.", true], ["I know, now hush.", true], ["Echo: Hush now.", true],
+    ["Thanks, hush now. Good night Echo.", false], ["Hush, I'm talking to storm about the server", false],
+    ["I told him to hush.", false], ["wait, stop and think about it", false], ["why should I hush?", false],
+  ]) ok(g.isHush(line) === want, `isHush ${JSON.stringify(line)} -> ${want}`);
+
+  // the 4 December log: Jerry (owner) asks, Dane joins in, Jerry says hush, Dane keeps going
+  send(g, "alice", "Echo: has bob been excited about his server?");
+  reply(g, "Sounds like it, alice.");
+  send(g, "dane", "Echo: wait, the server is only 4 inches?");
+  reply(g, "Not quite, dane: 4U is about 7 inches.");
+  const h = send(g, "alice", "hush");
+  ok(!h.pass && h.hush && h.owner, "owner's bare 'hush' right after a reply: no turn, marked as an owner hush");
+  ok(g.dropReply("#c", t + 2000), "a reply already on its way in the next seconds is dropped");
+  const d1 = send(g, "dane", "so wait");
+  ok(!d1.pass && /hushed/.test(d1.reason), "dane's follow-up no longer reaches the bot");
+  ok(!send(g, "dane", "what does it feel like when you pet it?").pass, "nor his next question");
+  const named = send(g, "dane", "Echo: what's 4U in inches?");
+  ok(named.pass && named.direct, "naming the bot still works while hushed");
+  ok(!g.dropReply("#c", t + 1000), "and its answer isn't dropped");
+  reply(g, "About 7 inches, dane.");
+  ok(!send(g, "dane", "cool thanks").pass, "but no follow-up window during the hush");
+  const s = send(g, "dane", "Echo shoosh");
+  ok(!s.pass && s.hush && !s.owner, "a non-owner's 'Echo shoosh': no turn");
+  ok(!send(g, "dane", "its so weird how she shushes", 5).pass, "and it doesn't open a window for him");
+  t += 11 * 60_000;
+  ok(!g.isHushed("#c", t), "the hush ends after hushMinutes");
+  send(g, "alice", "Echo: you can talk again");
+  reply(g, "Thanks, alice.");
+  ok(send(g, "alice", "how's the tent?").pass, "follow-ups work again afterwards");
+  const g2 = new IrcFollowupGate(cfg);
+  send(g2, "alice", "Echo: hi"); reply(g2, "hi alice");
+  send(g2, "alice", "stfu"); ok(g2.isHushed("#c", t), "owner hushed");
+  ok(send(g2, "alice", "Echo: never mind, come back").pass && !g2.isHushed("#c", t), "the owner naming the bot again ends the hush");
+  const g3 = new IrcFollowupGate(cfg);
+  t += 10 * 60_000;
+  ok(!send(g3, "dane", "hush").hush, "'hush' long after the bot spoke, to nobody in particular, isn't for the bot");
 }
 
 console.log(fails ? `\n${fails} FAILED` : "\nall passed");

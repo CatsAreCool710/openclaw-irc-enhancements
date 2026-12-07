@@ -58,6 +58,8 @@ const first = M.outgoing("#c", long);
 ok(first.startsWith(parts[0]) && first.endsWith(`(say "more" for the rest: ${parts.length - 1} more parts)`), "first part with a hint");
 ok(M.isMoreRequest("more") && M.isMoreRequest("More please!") && M.isMoreRequest("Echo: more", "Echo") && M.isMoreRequest("more, Echo", "Echo") && M.isMoreRequest("go on"), "recognizes more");
 ok(!M.isMoreRequest("I want more cake") && !M.isMoreRequest("Echo: tell me more about it", "Echo"), "but not sentences that just contain it");
+ok(M.leadingMore("More. And also tell me what scripts are on the site.") === "And also tell me what scripts are on the site." && M.leadingMore("Echo: more, and what about soju?", "Echo") === "and what about soju?", "more followed by a new question: the new question is split off");
+ok(M.leadingMore("more") === null && M.leadingMore("More about scripts please") === null && M.leadingMore("moore. hi there") === null && M.leadingMore("I want more. Cake.") === null, "only an exact more, then punctuation, then something new");
 let got = [parts[0]];
 for (let i = 0; i < 20 && M.has("#C"); i++) got.push(M.next("#c").replace(/ \(say "more".*$/, ""));
 ok(got.join(" ") === long && !M.has("#c") && M.next("#c") === null, "more sends each part in turn, then stops");

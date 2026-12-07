@@ -11,6 +11,8 @@ Out of the box, OpenClaw's IRC channel either answers only when the bot is menti
 - **Ignore list** with wildcards (`relay*`) and regular expressions. The bot's own fallback nicks (`Echo_`, `Echo_3`) are always ignored.
 - **Long answers in parts**: the first part goes out, and anyone can say `more` for the next, in the channel. Easier on screen readers than a wall of lines.
 - Replies **cleaned up for IRC and screen readers**; **no duplicate replies**; tool-using answers **aren't replaced** by OpenClaw's "continue unfinished work" check.
+- **Chatty replies in short lines**: a reply of a few sentences goes out as two or three lines with typing pauses, like a person (`splitReplies`; never game results or `more` answers).
+- **Real `/me` actions** and `` `slap nick ``: the bot picks what to slap them with, and slapping the bot gets the asker slapped back. Both need the [actions patch](#optional-patches-for-openclaws-irc-plugin).
 
 **Channel memory** (channel log)
 - A nick-aware log kept for 30 days: **seen**, **search** ("what did dave say about X"), **"what did I miss"**, **tell** (deliver a message when someone next speaks), a **quote book** of real lines, **karma** (`nick++`), **channel stats**, and **link history** ("what was that link dave posted", with titles when [chat-links](https://github.com/CatsAreCool710/openclaw-chat-plugins/tree/main/packages/chat-links) looked them up).
@@ -57,7 +59,7 @@ It only acts on IRC; Telegram, Matrix, Discord and other OpenClaw channels keep 
    openclaw config set 'channels.irc.groups["#yourchannel"].requireMention' false --strict-json
    ```
 
-4. Allow the plugin's tools in that channel (`channels.irc.groups["#yourchannel"].tools.allow`), for example `irc_seen`, `irc_search`, `irc_catchup`, `irc_tell`, `irc_quote_add`, `irc_quote`, `irc_karma`, `channel_stats`, `remind`, `reminders`, `birthday_set`, `birthdays`, `irc_who`, `irc_quiet`, `irc_privacy`, `irc_links`, `person_time`.
+4. Allow the plugin's tools in that channel (`channels.irc.groups["#yourchannel"].tools.allow`), for example `irc_seen`, `irc_search`, `irc_about`, `irc_catchup`, `irc_tell`, `irc_quote_add`, `irc_quote`, `irc_karma`, `channel_stats`, `remind`, `reminders`, `birthday_set`, `birthdays`, `irc_who`, `irc_quiet`, `irc_privacy`, `irc_links`, `person_time`.
 
 5. Add the wording you want from the [persona guide](docs/persona.md) to your agent's `SOUL.md` and `AGENTS.md`, then start a fresh session (`/new`).
 
@@ -103,6 +105,7 @@ Settings live under `plugins.entries.irc-enhancements.config`. A full example is
 - `privacy.enabled` (true).
 - `honcho.enabled` (false), `honcho.peersFile`: for the [Honcho memory plugin](https://github.com/plastic-labs/openclaw-honcho), keep its sender map pointing every hostmask at one profile per nick (owners only from their own masks), and on "forget me" delete what Honcho learned about the person.
 - `honcho.forgetFacts` (true), `honcho.url`, `honcho.workspace`, `honcho.apiKeyFile`: the address, workspace and key default to the openclaw-honcho plugin's own `baseUrl`, `workspaceId` and `apiKey`.
+- `honcho.channelLines` (true), `honcho.agentPeer` ("agent-main"): openclaw-honcho only sees the lines that reach the bot, so Honcho would learn about people only from what they say to it. With this on, the other channel lines go to Honcho too, in one session per channel (`irc-channel-<name>`), a minute or 50 lines at a time, with the bot's peer observing. Chatter with nothing to learn from ("lol", single letters, "wyw wyw wyw") is left out; the same patterns, exported as `NOISE_PATTERNS` from `lib/honchofeed.js`, work well in openclaw-honcho's own `noisePatterns`. Opted-out people are never sent, and their waiting lines are dropped when they're forgotten.
 
 ### Per channel
 
@@ -189,17 +192,26 @@ To see every line yourself, register `before_dispatch` with a `priority` above 0
 - Presence needs `helper.mode: always` (a second nick in the channel); without it, "seen" only knows what people said.
 - OpenClaw has no rejoin after a kick; `kickRecovery.rejoin` works around that by restarting its IRC connection.
 
-## Optional: send proactive messages on the bot's own connection
+## Optional patches for OpenClaw's IRC plugin
 
-OpenClaw's IRC plugin sends anything that isn't a reply (scheduled checks, cron jobs, the message tool) over a fresh, one-off connection. While the bot is online that connection can't use its nick, so those messages arrive from `Bot_`. [`scripts/irc-live-send.mjs`](scripts/irc-live-send.mjs) patches the installed IRC plugin to use the bot's live connection instead, when it's up and the target is a DM or one of its channels. It's safe to run repeatedly and changes nothing if OpenClaw's code has moved on (it logs why). OpenClaw updates overwrite it, so run it before every gateway start, for example with a systemd drop-in:
+Two small scripts patch the installed IRC plugin. Each is safe to run repeatedly and changes nothing if OpenClaw's code has moved on (it logs why to `~/.openclaw/local-patches/apply.log`). OpenClaw updates overwrite them, so run them before every gateway start, for example with a systemd drop-in:
 
 ```ini
 # ~/.config/systemd/user/openclaw-gateway.service.d/local-patches.conf
 [Service]
-ExecStartPre=-/usr/bin/node /path/to/irc-live-send.mjs
+ExecStartPre=-/usr/bin/node /path/to/openclaw-irc-enhancements/scripts/irc-live-send.mjs
+ExecStartPre=-/usr/bin/node /path/to/openclaw-irc-enhancements/scripts/irc-actions.mjs
 ```
 
-Without the patch, chat-utils' `check_later` has the helper nick post a short line for the bot to answer, so replies still come from the bot's own nick.
+### Real /me actions
+
+OpenClaw strips IRC control characters from everything it sends, so a reply written as `/me waves` reaches the channel as literal text. [`scripts/irc-actions.mjs`](scripts/irc-actions.mjs) makes a reply that starts with `/me ` (or `ACTION `) go out as a real action (`* Bot waves`), split like normal lines when it's long. `` `slap `` turns itself on only when this patch is in; `slap.enabled` overrides that. Tell the bot it can do actions in its persona (see the [persona guide](docs/persona.md)).
+
+### Proactive messages on the bot's own connection
+
+OpenClaw's IRC plugin sends anything that isn't a reply (scheduled checks, cron jobs, the message tool) over a fresh, one-off connection. While the bot is online that connection can't use its nick, so those messages arrive from `Bot_`. [`scripts/irc-live-send.mjs`](scripts/irc-live-send.mjs) patches the installed IRC plugin to use the bot's live connection instead, when it's up and the target is a DM or one of its channels. It also lets this plugin send reminders, game tiles and split replies as the bot itself.
+
+Without the patch: chat-utils' `check_later` has the helper nick post a short line for the bot to answer, so replies still come from the bot's own nick; extra messages come from the helper nick; and replies aren't split into short lines.
 
 Both the bot (with the patch) and the helper mark themselves as bots when they connect, with user mode `+B`, which UnrealIRCd, InspIRCd and others advertise as `BOT=B`: WHOIS then says it's a bot, and IRCv3 clients can tag its messages. Set `botMode` to other modes for your server, or to `""` to turn it off.
 
@@ -211,8 +223,8 @@ The plugin id is now `irc-enhancements`. Install it as above, move your settings
 
 Optional companions in [openclaw-chat-plugins](https://github.com/CatsAreCool710/openclaw-chat-plugins), each working on any OpenClaw channel:
 
-- [chat-games](https://github.com/CatsAreCool710/openclaw-chat-plugins/tree/main/packages/chat-games): dice, magic 8-ball, trivia with lasting scores, hangman, wordle, unscramble and polls. On IRC, plain answers and votes reach the bot while a game is open, and poll results are announced by the helper.
-- [chat-utils](https://github.com/CatsAreCool710/openclaw-chat-plugins/tree/main/packages/chat-utils): calculator, units, time zones, countdowns, moon phase and host status.
+- [chat-games](https://github.com/CatsAreCool710/openclaw-chat-plugins/tree/main/packages/chat-games): dice, magic 8-ball, trivia with lasting scores, hangman, wordle, unscramble, Mad Libs, polls, snowball fights, a duck hunt and fishing. On IRC, plain answers and votes reach the bot while a game is open.
+- [chat-utils](https://github.com/CatsAreCool710/openclaw-chat-plugins/tree/main/packages/chat-utils): calculator, units, time zones, countdowns, moon phase, host status, offline docs through kiwix-serve, braille, Arch packages, project release news, Godville and "check back later".
 - [chat-links](https://github.com/CatsAreCool710/openclaw-chat-plugins/tree/main/packages/chat-links): page and YouTube titles for shared links (also kept in link history), and YouTube transcripts.
 - [chat-notes](https://github.com/CatsAreCool710/openclaw-chat-plugins/tree/main/packages/chat-notes): remember and forget facts about people; honours "forget me".
 - [Skills](https://github.com/CatsAreCool710/openclaw-chat-plugins/tree/main/skills): weather, aurora and earthquakes, sun and tides, space, news, Wikipedia, dictionaries, wordplay, accessibility news, Android, Linux and tech lookups, music, TV and books, food, holidays, stocks, sports and more.

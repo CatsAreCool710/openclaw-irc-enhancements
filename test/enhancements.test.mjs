@@ -93,48 +93,48 @@ ok(gate.inbound({ nick: "dave_afk", senderId: "dave_afk!d@h", chan: "#c", text: 
 
 console.log("gate: a nick at the end of a line");
 const tn = () => { const g = new IrcFollowupGate({ nick: "Juniper" });
-  g.inbound({ nick: "Sam", senderId: "Sam!m@h", chan: "#c", text: "went out ta buffaler wild wings today", now: 500 });
-  g.inbound({ nick: "robin", senderId: "robin!s@h", chan: "#c", text: "Juniper: what happened in fenrir?", now: 1000 }); return g; };
-const say = (g, text) => g.inbound({ nick: "robin", senderId: "robin!s@h", chan: "#c", text, now: 3000 });
-ok(!say(tn(), "That does sound delicious Sam").pass, "\"...delicious Sam\" is said to Sam (15:39:25)");
-ok(!say(tn(), "nice one Sam!").pass && !say(tn(), "That does sound delicious, Sam").pass, "with punctuation or a comma too");
-ok(say(tn(), "I agree with Sam").pass && say(tn(), "you're smarter than Sam").pass && say(tn(), "you should ask Sam").pass, "a nick that's part of the sentence still reaches the bot");
+  g.inbound({ nick: "Pat", senderId: "Pat!m@h", chan: "#c", text: "went out ta buffaler wild wings today", now: 500 });
+  g.inbound({ nick: "alex", senderId: "alex!a@h", chan: "#c", text: "Juniper: what happened in fenrir?", now: 1000 }); return g; };
+const say = (g, text) => g.inbound({ nick: "alex", senderId: "alex!a@h", chan: "#c", text, now: 3000 });
+ok(!say(tn(), "That does sound delicious Pat").pass, "\"...delicious Pat\" is said to Pat (15:39:25)");
+ok(!say(tn(), "nice one Pat!").pass && !say(tn(), "That does sound delicious, Pat").pass, "with punctuation or a comma too");
+ok(say(tn(), "I agree with Pat").pass && say(tn(), "you're smarter than Pat").pass && say(tn(), "you should ask Pat").pass, "a nick that's part of the sentence still reaches the bot");
 ok(say(tn(), "that does sound delicious").pass, "no nick at the end: a normal follow-up");
 
 console.log("gate: a question right after the bot's reply");
-// 15:42 robin chats with Juniper; 15:44:54 she answers Alex; 15:45:23 robin: "Was that really 2016?"
+// 15:42 alex chats with Juniper; 15:44:54 she answers Sam; 15:45:23 alex: "Was that really 2016?"
 const gq = new IrcFollowupGate({ nick: "Juniper" });
 const T = (m, s) => (m * 60 + s) * 1000;
-gq.inbound({ nick: "robin", senderId: "robin!s@h", chan: "#c", text: "Juniper: about cthulhu?", now: T(40, 40) });
-gq.inbound({ nick: "robin", senderId: "robin!s@h", chan: "#c", text: "Oh no the family tree is still important", now: T(42, 3) });
-gq.inbound({ nick: "Alex", senderId: "Alex!j@h", chan: "#c", text: "Juniper: what metal song...", now: T(44, 46) });
+gq.inbound({ nick: "alex", senderId: "alex!a@h", chan: "#c", text: "Juniper: about cthulhu?", now: T(40, 40) });
+gq.inbound({ nick: "alex", senderId: "alex!a@h", chan: "#c", text: "Oh no the family tree is still important", now: T(42, 3) });
+gq.inbound({ nick: "Sam", senderId: "Sam!j@h", chan: "#c", text: "Juniper: what metal song...", now: T(44, 46) });
 gq.onReply({ chan: "#c", text: "That's Amon Amarth, boss.", now: T(44, 54) });
-ok(gq.inbound({ nick: "robin", senderId: "robin!s@h", chan: "#c", text: "Was that really 2016?", now: T(45, 23) }).followup, "his question about her reply reaches her");
-ok(!gq.inbound({ nick: "robin", senderId: "robin!s@h", chan: "#c", text: "huh, ok", now: T(48, 0) }).pass || true, "(window then runs as usual)");
-// in each case Alex is the one she's answering, so her reply doesn't refresh robin's window
-const jer = (g, now) => { g.inbound({ nick: "Alex", senderId: "Alex!j@h", chan: "#c", text: "Juniper: question", now: now - 5000 }); g.onReply({ chan: "#c", text: "Answer, boss.", now }); };
+ok(gq.inbound({ nick: "alex", senderId: "alex!a@h", chan: "#c", text: "Was that really 2016?", now: T(45, 23) }).followup, "his question about her reply reaches her");
+ok(!gq.inbound({ nick: "alex", senderId: "alex!a@h", chan: "#c", text: "huh, ok", now: T(48, 0) }).pass || true, "(window then runs as usual)");
+// in each case Sam is the one she's answering, so her reply doesn't refresh alex's window
+const jer = (g, now) => { g.inbound({ nick: "Sam", senderId: "Sam!j@h", chan: "#c", text: "Juniper: question", now: now - 5000 }); g.onReply({ chan: "#c", text: "Answer, boss.", now }); };
 const gq2 = new IrcFollowupGate({ nick: "Juniper" });
-gq2.inbound({ nick: "robin", senderId: "robin!s@h", chan: "#c", text: "Juniper: hi", now: T(10, 0) });
+gq2.inbound({ nick: "alex", senderId: "alex!a@h", chan: "#c", text: "Juniper: hi", now: T(10, 0) });
 jer(gq2, T(40, 0));
-ok(!gq2.inbound({ nick: "robin", senderId: "robin!s@h", chan: "#c", text: "anyone around?", now: T(40, 20) }).pass, "not after 15 minutes away");
+ok(!gq2.inbound({ nick: "alex", senderId: "alex!a@h", chan: "#c", text: "anyone around?", now: T(40, 20) }).pass, "not after 15 minutes away");
 const gq4 = new IrcFollowupGate({ nick: "Juniper" });
-gq4.inbound({ nick: "robin", senderId: "robin!s@h", chan: "#c", text: "Juniper: hi", now: T(1, 0) });
+gq4.inbound({ nick: "alex", senderId: "alex!a@h", chan: "#c", text: "Juniper: hi", now: T(1, 0) });
 jer(gq4, T(5, 0));
-ok(!gq4.inbound({ nick: "robin", senderId: "robin!s@h", chan: "#c", text: "that was quick", now: T(5, 10) }).pass, "statements don't count, only questions");
+ok(!gq4.inbound({ nick: "alex", senderId: "alex!a@h", chan: "#c", text: "that was quick", now: T(5, 10) }).pass, "statements don't count, only questions");
 const gq3 = new IrcFollowupGate({ nick: "Juniper" });
-gq3.inbound({ nick: "robin", senderId: "robin!s@h", chan: "#c", text: "Juniper: hi", now: T(1, 0) });
+gq3.inbound({ nick: "alex", senderId: "alex!a@h", chan: "#c", text: "Juniper: hi", now: T(1, 0) });
 jer(gq3, T(5, 0));
-ok(!gq3.inbound({ nick: "robin", senderId: "robin!s@h", chan: "#c", text: "really?", now: T(6, 30) }).pass, "not when her reply was more than a minute ago");
+ok(!gq3.inbound({ nick: "alex", senderId: "alex!a@h", chan: "#c", text: "really?", now: T(6, 30) }).pass, "not when her reply was more than a minute ago");
 
 console.log("gate: turning to someone else closes the window");
-// 15:14-15:16: Alex talks with Juniper, then answers Sam about Starlink
+// 15:14-15:16: Sam talks with Juniper, then answers Pat about Starlink
 const g3 = new IrcFollowupGate({ nick: "Juniper" });
-g3.inbound({ nick: "Sam", senderId: "Sam!m@h", chan: "#c", text: "hi all", now: 500 });
-g3.inbound({ nick: "Alex", senderId: "Alex!j@h", chan: "#c", text: "Juniper: summarize the book", now: 1000 });
-ok(!g3.inbound({ nick: "Alex", senderId: "Alex!j@h", chan: "#c", text: "Sam: Starlink and fiber.", now: 5000 }).pass, "a line to someone else is left alone");
-ok(!g3.inbound({ nick: "Alex", senderId: "Alex!j@h", chan: "#c", text: "Not bad actually", now: 9000 }).pass, "his next un-named line isn't treated as a follow-up to the bot");
-ok(g3.inbound({ nick: "Alex", senderId: "Alex!j@h", chan: "#c", text: "Juniper: and you?", now: 12000 }).pass &&
-  g3.inbound({ nick: "Alex", senderId: "Alex!j@h", chan: "#c", text: "go on", now: 14000 }).followup, "naming the bot again opens a fresh window");
+g3.inbound({ nick: "Pat", senderId: "Pat!m@h", chan: "#c", text: "hi all", now: 500 });
+g3.inbound({ nick: "Sam", senderId: "Sam!j@h", chan: "#c", text: "Juniper: summarize the book", now: 1000 });
+ok(!g3.inbound({ nick: "Sam", senderId: "Sam!j@h", chan: "#c", text: "Pat: Starlink and fiber.", now: 5000 }).pass, "a line to someone else is left alone");
+ok(!g3.inbound({ nick: "Sam", senderId: "Sam!j@h", chan: "#c", text: "Not bad actually", now: 9000 }).pass, "his next un-named line isn't treated as a follow-up to the bot");
+ok(g3.inbound({ nick: "Sam", senderId: "Sam!j@h", chan: "#c", text: "Juniper: and you?", now: 12000 }).pass &&
+  g3.inbound({ nick: "Sam", senderId: "Sam!j@h", chan: "#c", text: "go on", now: 14000 }).followup, "naming the bot again opens a fresh window");
 
 console.log("gate: the last follow-up is marked, for a light nudge");
 const g4 = new IrcFollowupGate({ nick: "Juniper", followupMax: 4 });
@@ -144,7 +144,7 @@ ok(fl.slice(0, 3).every((d) => d.followup && !d.last) && fl[3].followup && fl[3]
 ok(!g4.inbound({ nick: "jer", senderId: "jer!j@h", chan: "#c", text: "and more", now: 6000 }).pass, "the 5th needs her name");
 
 console.log("gate: playing a game keeps the conversation open");
-// Alex's game: /new closed his window, then only guesses; "I'm dumb, I know." was dropped
+// Sam's game: /new closed his window, then only guesses; "I'm dumb, I know." was dropped
 const g2 = new IrcFollowupGate({ nick: "Echo" });
 ok(!g2.inbound({ nick: "jer", senderId: "jer!j@h", chan: "#c", text: "I'm dumb, I know.", now: 1000 }).pass, "without a window, an un-named line is left alone");
 g2.openWindow({ nick: "jer", chan: "#c", now: 2000 }); // a guess went to the game
