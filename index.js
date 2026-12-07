@@ -32,7 +32,7 @@ import { Quiet } from "./lib/quiet.js";
 import { Privacy, POLICY } from "./lib/privacy.js";
 import { PersonZones, localTime } from "./lib/zones.js";
 import { MoreBuffer } from "./lib/more.js";
-import { splitChatty, splitGameLine, typingDelayMs } from "./lib/split.js";
+import { splitChatty, splitGameLine, splitStory, typingDelayMs } from "./lib/split.js";
 import { slapNote, SlapLimit, SLAP_RE } from "./lib/slap.js";
 import { chanFor, isOwner as ownerOf, IRC_FOLLOWUP_PASS as PASS, HELPER_SEND } from "./lib/util.js";
 
@@ -51,6 +51,8 @@ const HELPER_TRIGGERS = Symbol.for("openclaw.irc-enhancements.helperTriggers");
 const OUTGOING_FIXERS = Symbol.for("openclaw.irc-enhancements.outgoing");
 // tells plugins they may return { text, whole } (older versions only took a string)
 globalThis[Symbol.for("openclaw.irc-enhancements.outgoingWhole")] = true;
+// and { text, lines }: a story reply, sent as several short lines instead of "say more"
+globalThis[Symbol.for("openclaw.irc-enhancements.outgoingLines")] = true;
 const CHANNEL = "irc";
 const nickOf = (senderId) => String(senderId ?? "").split("!")[0];
 const chanOf = (v) => {
@@ -707,6 +709,7 @@ export default definePluginEntry({
       let text = event.content;
       let fixed = false; // a game fixed the text: send it as it is, never split
       let whole = false; // a game says this line carries its text: keep it in one line
+      let lines = false; // a story reply: several short lines, never "say more"
       const fixers = globalThis[OUTGOING_FIXERS];
       if (fixers instanceof Map) for (const [id, fn] of fixers) {
         try {
@@ -714,6 +717,7 @@ export default definePluginEntry({
           const r = fn({ chan, to: event.to, text, runId: ctx?.runId });
           const rt = typeof r === "string" ? r : typeof r?.text === "string" ? r.text : null;
           if (r && typeof r === "object" && r.whole) whole = true;
+          if (r && typeof r === "object" && r.lines) lines = true;
           if (rt != null && rt !== text) { text = rt; fixed = true; log.info?.(`${ID}: outgoing text fixed by ${id}`); }
         } catch (e) { log.warn?.(`${ID}: outgoing fixer ${id} failed: ${e}`); }
       }
@@ -745,12 +749,16 @@ export default definePluginEntry({
       }
       // long answers: first part now, the rest on "more"
       const beforeMore = clean;
-      if (chan && clean && more && on(chan, "longReplies")) clean = more.outgoing(chan, clean);
+      if (chan && clean && more && on(chan, "longReplies") && !lines) clean = more.outgoing(chan, clean);
       // chatty replies go out as a few short lines with typing pauses ("splitReplies" feature);
       // only when the bot can send the later lines itself, and never game output or "more" answers
       let parts = null;
       if (chan && clean && clean === beforeMore && !fixed && !whole && cfg.splitReplies?.enabled !== false && on(chan, "splitReplies") && botCanSend([{ to: event.to }])) {
         const p = splitChatty(clean, { minChars: cfg.splitReplies?.minChars ?? 140, maxParts: cfg.splitReplies?.maxParts ?? 3 });
+        if (p.length > 1) parts = p;
+      }
+      if (lines && chan && clean && !/^(?:\/me\s|ACTION\s)/i.test(clean) && botCanSend([{ to: event.to }])) {
+        const p = splitStory(clean, cfg.splitReplies?.gameLineChars ?? 350);
         if (p.length > 1) parts = p;
       }
       // game text may take two lines, broken at a sentence end (OpenClaw itself would cut mid-sentence)

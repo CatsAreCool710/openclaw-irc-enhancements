@@ -11,7 +11,7 @@ Out of the box, OpenClaw's IRC channel either answers only when the bot is menti
 - **Ignore list** with wildcards (`relay*`) and regular expressions. The bot's own fallback nicks (`Echo_`, `Echo_3`) are always ignored.
 - **Long answers in parts**: the first part goes out, and anyone can say `more` for the next, in the channel. Easier on screen readers than a wall of lines.
 - Replies **cleaned up for IRC and screen readers**; **no duplicate replies**; tool-using answers **aren't replaced** by OpenClaw's "continue unfinished work" check.
-- **Chatty replies in short lines**: a reply of a few sentences goes out as two or three lines with typing pauses, like a person (`splitReplies`; never `more` answers). A game result is never split into chatty lines, but one too long for a single IRC line goes out as two, broken at a sentence end (`splitReplies.gameLineChars`, default 350).
+- **Chatty replies in short lines**: a reply of a few sentences goes out as two or three lines with typing pauses, like a person (`splitReplies`; never `more` answers). A game result is never split into chatty lines, but one too long for a single IRC line goes out as two, broken at a sentence end (`splitReplies.gameLineChars`, default 350). A story game's reply (a plugin marks it with `{ text, lines: true }`) goes out as several lines of about 200 characters with typing pauses, instead of `more`.
 - **Real `/me` actions** and `` `slap nick ``: the bot picks what to slap them with, and slapping the bot gets the asker slapped back. Both need the [actions patch](#optional-patches-for-openclaws-irc-plugin).
 
 **Channel memory** (channel log)
