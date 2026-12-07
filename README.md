@@ -84,7 +84,7 @@ Settings live under `plugins.entries.irc-enhancements.config`. A full example is
 ### Time zones and long answers
 
 - `timeZones` (true): the `person_time` tool and its per-person zones.
-- `longReplies.enabled` (true), `longReplies.maxChars` (650: with the hint, two IRC lines), `longReplies.keepMinutes` (15: how long the rest waits). A reply only a little over the limit is sent whole. `more`, `more please`, `go on`, `continue` or `keep going` (alone, or with the bot's nick) gets the next part without asking the model. `longReplies.style` ("more", or "lines" for everyone) and `longReplies.linesFor` (nicks) send long answers as several short lines instead, like a story reply; each person can also choose for themselves (the `long_replies` tool: "send me long answers as lines").
+- `longReplies.enabled` (true), `longReplies.maxChars` (650: with the hint, two IRC lines), `longReplies.keepMinutes` (15: how long the rest waits). A reply only a little over the limit is sent whole. `more`, `more please`, `go on`, `continue` or `keep going` (alone, or with the bot's nick) gets the next part without asking the model. By default, though, long answers go out as several short lines, like a story reply, with no "say more": `longReplies.style` "more" makes parts the default, `longReplies.linesFor` (nicks) keeps lines for some people anyway, and each person can choose for themselves (the `long_replies` tool: "send me long answers in parts" or "as lines").
 
 ### Helper nick
 

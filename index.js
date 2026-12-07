@@ -114,11 +114,11 @@ export default definePluginEntry({
       : new MoreBuffer({ maxChars: cfg.longReplies?.maxChars ?? 650, keepMinutes: cfg.longReplies?.keepMinutes ?? 15 });
     // How each person likes long answers: "more" (the first part, then say more) or "lines" (all of it
     // as several short lines, like a story reply). Their own choice (the long_replies tool) wins over
-    // longReplies.linesFor, which wins over longReplies.style (default "more").
+    // longReplies.linesFor, which wins over longReplies.style (default "lines").
     const styleFile = path.join(dir, "replystyle.json");
     const readStyles = () => { try { return JSON.parse(fs.readFileSync(styleFile, "utf8")); } catch { return {}; } };
     const linesFor = new Set((cfg.longReplies?.linesFor ?? []).map((n) => String(n).toLowerCase()));
-    const replyStyle = (n) => readStyles()[String(n ?? "").toLowerCase()] ?? (linesFor.has(String(n ?? "").toLowerCase()) ? "lines" : cfg.longReplies?.style === "lines" ? "lines" : "more");
+    const replyStyle = (n) => readStyles()[String(n ?? "").toLowerCase()] ?? (linesFor.has(String(n ?? "").toLowerCase()) ? "lines" : cfg.longReplies?.style === "more" ? "more" : "lines");
     const setReplyStyle = (n, style) => {
       const all = readStyles();
       all[String(n).toLowerCase()] = style;

@@ -421,14 +421,14 @@
               "more",
               "lines"
             ],
-            "description": "How long answers go out by default: \"more\" (first part, then say more; the default) or \"lines\" (several short lines)."
+            "description": "How long answers go out by default: \"lines\" (several short lines; the default) or \"more\" (first part, then say more)."
           },
           "linesFor": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "description": "Nicks who get long answers as several short lines instead of \"say more\" (each person can also choose with the long_replies tool)."
+            "description": "Nicks who get long answers as lines even when style is \"more\" (each person can also choose with the long_replies tool)."
           }
         }
       },
