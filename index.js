@@ -260,13 +260,28 @@ export default definePluginEntry({
     try { globalThis[HOOK_OFF]?.(); } catch {} // a reload drops the previous listener
     globalThis[HOOK_OFF] = null;
     let hookedClient = null;
+    // After a game kick, what the server says back for 10 seconds: the kick itself (it worked), or an
+    // error numeric or server notice (it was refused, and why). Servers refuse some kicks quietly.
+    let kickWatch = null; // { chan, nick, until, done }
+    const watchKick = (l) => {
+      const w = kickWatch;
+      if (!w || w.done) return;
+      if (Date.now() > w.until) { kickWatch = null; log.warn?.(`${ID}: game kick of ${w.nick} in ${w.chan}: no answer from the server`); return; }
+      const cmd = String(l?.command ?? "").toUpperCase(), p = l?.params ?? [];
+      const text = [...p.slice(1), l?.trailing ?? ""].join(" ").trim().slice(0, 200);
+      if (cmd === "KICK" && low(p[0]) === low(w.chan) && low(p[1]) === low(w.nick)) { w.done = true; log.info?.(`${ID}: game kick of ${w.nick} in ${w.chan}: the server did it`); return; }
+      const serverNotice = cmd === "NOTICE" && !String(l?.prefix ?? "").includes("!");
+      if ((/^[4-9]\d\d$/.test(cmd) && (text.toLowerCase().includes(low(w.chan)) || text.toLowerCase().includes(low(w.nick)))) || (serverNotice && /kick/i.test(text))) {
+        w.done = true; log.warn?.(`${ID}: game kick of ${w.nick} in ${w.chan} refused by the server: ${cmd} ${text}`);
+      }
+    };
     const hookBot = () => {
       const c = liveBot();
       if (!c || c === hookedClient || typeof c.__onLine !== "function") return;
       try { globalThis[HOOK_OFF]?.(); } catch {}
       hookedClient = c;
       selfOps.reset();
-      globalThis[HOOK_OFF] = c.__onLine((line, me) => selfOps.line(line, me));
+      globalThis[HOOK_OFF] = c.__onLine((line, me) => { selfOps.line(line, me); watchKick(line); });
       for (const ch of botChannels()) { try { c.__sendLine(`NAMES ${ch}`); } catch {} }
       log.info?.(`${ID}: following my own channel status`);
     };
@@ -359,10 +374,11 @@ export default definePluginEntry({
       const c = String(chan ?? ""), n = String(who ?? "");
       if (!/^[#&][^\s,:\0]{1,49}$/.test(c) || !botChannels().includes(low(c))) return { ok: false, why: "not one of my channels" };
       if (!/^[A-Za-z0-9_\-\[\]\^{}|`]{1,30}$/.test(n) || low(n) === low(nick) || low(n) === low(helperNick ?? "")) return { ok: false, why: "not a nick I can kick" };
-      if (!["bomb"].includes(game)) return { ok: false, why: "not a game that kicks" };
-      // my own connection knows best; the helper's view (when it's there) otherwise
-      const op = hookedClient && selfOps.known(c) ? selfOps.isOp(c) : presence.isOp(c, nick);
-      if (!op) return { ok: false, why: "I'm not an operator there" };
+      if (!["bomb", "pukupine"].includes(game)) return { ok: false, why: "not a game that kicks" };
+      // my own connection knows best (my rank and theirs); the helper's view otherwise
+      const can = hookedClient ? selfOps.canKick(c, n) : null;
+      if (can && !can.ok) return can;
+      if (!can && !presence.isOp(c, nick)) return { ok: false, why: "I'm not an operator there" };
       const now = Date.now();
       if (now - (kickedAt.get(`chan ${low(c)}`) ?? 0) < 20_000 || now - (kickedAt.get(`nick ${low(n)}`) ?? 0) < 5 * 60_000) return { ok: false, why: "too soon" };
       const bot = liveBot();
@@ -373,7 +389,12 @@ export default definePluginEntry({
       let why = String(reason ?? "Boom!").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim() || "Boom!";
       const room = Math.min(100, 500 - Buffer.byteLength(`KICK ${c} ${n} :`, "utf8"));
       while (Buffer.byteLength(why, "utf8") > room) why = Array.from(why).slice(0, -1).join("");
-      try { bot.__sendLine(`KICK ${c} ${n} :${why}`); log.info?.(`${ID}: game kick (${game}) of ${n} in ${c}`); return { ok: true }; }
+      try {
+        bot.__sendLine(`KICK ${c} ${n} :${why}`);
+        kickWatch = { chan: c, nick: n, until: Date.now() + 10_000, done: false };
+        setTimeout(() => watchKick({}), 10_500).unref?.();
+        log.info?.(`${ID}: game kick (${game}) of ${n} in ${c}`); return { ok: true };
+      }
       catch (e) { return { ok: false, why: e.message }; }
     };
     // other plugins can ask whether someone opted out of being logged (the swear jar leaves them out)

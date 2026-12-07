@@ -51,6 +51,24 @@ feed(":Delaney!d@h JOIN #p");
 feed(":irc.example 353 Delaney = #p :~Delaney");
 ok(!S.isOp("#p"), "a server without ~ doesn't make ~ an op prefix");
 ok(changes.includes("#a11y-offtopic true") && changes.includes("#a11y-offtopic false"), changes.join(", "));
+// everyone's rank, for kicks the server would refuse
+const R = new SelfOps();
+const rf = (raw) => R.line(parse(raw), "Delaney");
+rf(":irc.example 005 Delaney PREFIX=(qaohv)~&@%+ CHANMODES=beI,k,l,imnpst :are supported");
+rf(":Delaney!d@h JOIN #k");
+rf(":irc.example 353 Delaney = #k :@Delaney ~Owner &Admin @Op %Half +Voice plain");
+ok(R.canKick("#k", "plain").ok && R.canKick("#k", "Voice").ok && R.canKick("#k", "Half").ok, "an op can kick voiced, half-ops and plain members");
+ok(!R.canKick("#k", "Op").ok && R.canKick("#k", "Owner").outranked && !R.canKick("#k", "Admin").ok, "but not other ops, admins or owners");
+ok(!R.canKick("#k", "nobody").ok, "nor someone who isn't there");
+rf(":Owner!o@h MODE #k -q Owner");
+ok(R.canKick("#k", "Owner").ok, "an owner who drops their rank can be kicked");
+rf(":plain!p@h NICK :renamed");
+ok(R.canKick("#k", "renamed").ok && !R.canKick("#k", "plain").ok, "nick changes are followed");
+rf(":renamed!p@h QUIT :bye"); rf(":Voice!v@h PART #k"); rf(":Joiner!j@h JOIN #k");
+ok(!R.canKick("#k", "renamed").ok && !R.canKick("#k", "Voice").ok && R.canKick("#k", "Joiner").ok, "quits, parts and joins are followed");
+rf(":Owner!o@h MODE #k -o Delaney");
+ok(R.canKick("#k", "Joiner").why === "I'm not an operator there", "deopped: no kicks");
+ok(R.canKick("#elsewhere", "x") === null, "a channel it doesn't follow: no answer");
 S.line(null); S.line({}); S.line({ command: "MODE", params: [] });
 ok(true, "junk is ignored");
 
