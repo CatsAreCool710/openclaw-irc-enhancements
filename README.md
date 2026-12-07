@@ -18,7 +18,7 @@ Out of the box, OpenClaw's IRC channel either answers only when the bot is menti
 - A nick-aware log kept for 30 days: **seen**, **search** ("what did dave say about X"), **"what did I miss"**, **tell** (deliver a message when someone next speaks), a **quote book** of real lines, **karma** (`nick++`), **channel stats**, and **link history** ("what was that link dave posted", with titles when [chat-links](https://github.com/CatsAreCool710/openclaw-chat-plugins/tree/main/packages/chat-links) looked them up).
 
 **Time zones**
-- People tell the bot where they are once; it can say what time it is for anyone, knows each speaker's local time, and sets their reminders and birthdays in their own time.
+- People tell the bot where they are once; it can say what time it is for anyone, knows each speaker's local time, and sets their reminders and birthdays in their own time. A reminder asked for in a private message comes privately, and a list of reminders in a channel never reads a private one's text out (it says to ask in private).
 
 **A helper nick** (its own IRC connection)
 - **Reminders** in plain language, in any time zone, in the channel or by private message or notice, one-off or repeating. The bot can write them in its own voice.
@@ -59,7 +59,7 @@ It only acts on IRC; Telegram, Matrix, Discord and other OpenClaw channels keep 
    openclaw config set 'channels.irc.groups["#yourchannel"].requireMention' false --strict-json
    ```
 
-4. Allow the plugin's tools in that channel (`channels.irc.groups["#yourchannel"].tools.allow`), for example `irc_seen`, `irc_search`, `irc_about`, `irc_catchup`, `irc_tell`, `irc_quote_add`, `irc_quote`, `irc_karma`, `channel_stats`, `remind`, `reminders`, `birthday_set`, `birthdays`, `irc_who`, `irc_quiet`, `irc_privacy`, `irc_links`, `person_time`.
+4. Allow the plugin's tools in that channel (`channels.irc.groups["#yourchannel"].tools.allow`), for example `irc_seen`, `irc_search`, `irc_about`, `irc_catchup`, `irc_tell`, `irc_quote_add`, `irc_quote`, `irc_karma`, `channel_stats`, `remind`, `reminders`, `long_replies`, `birthday_set`, `birthdays`, `irc_who`, `irc_quiet`, `irc_privacy`, `irc_links`, `person_time`.
 
 5. Add the wording you want from the [persona guide](docs/persona.md) to your agent's `SOUL.md` and `AGENTS.md`, then start a fresh session (`/new`).
 
@@ -84,7 +84,7 @@ Settings live under `plugins.entries.irc-enhancements.config`. A full example is
 ### Time zones and long answers
 
 - `timeZones` (true): the `person_time` tool and its per-person zones.
-- `longReplies.enabled` (true), `longReplies.maxChars` (650: with the hint, two IRC lines), `longReplies.keepMinutes` (15: how long the rest waits). A reply only a little over the limit is sent whole. `more`, `more please`, `go on`, `continue` or `keep going` (alone, or with the bot's nick) gets the next part without asking the model.
+- `longReplies.enabled` (true), `longReplies.maxChars` (650: with the hint, two IRC lines), `longReplies.keepMinutes` (15: how long the rest waits). A reply only a little over the limit is sent whole. `more`, `more please`, `go on`, `continue` or `keep going` (alone, or with the bot's nick) gets the next part without asking the model. `longReplies.style` ("more", or "lines" for everyone) and `longReplies.linesFor` (nicks) send long answers as several short lines instead, like a story reply; each person can also choose for themselves (the `long_replies` tool: "send me long answers as lines").
 
 ### Helper nick
 

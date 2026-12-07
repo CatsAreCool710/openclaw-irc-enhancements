@@ -34,7 +34,7 @@ import { PersonZones, localTime } from "./lib/zones.js";
 import { MoreBuffer } from "./lib/more.js";
 import { splitChatty, splitGameLine, splitStory, typingDelayMs } from "./lib/split.js";
 import { slapNote, SlapLimit, SLAP_RE } from "./lib/slap.js";
-import { chanFor, isOwner as ownerOf, IRC_FOLLOWUP_PASS as PASS, HELPER_SEND } from "./lib/util.js";
+import { chanFor, privateWith, isOwner as ownerOf, IRC_FOLLOWUP_PASS as PASS, HELPER_SEND } from "./lib/util.js";
 
 export { PASS };
 const ID = "irc-enhancements";
@@ -112,6 +112,20 @@ export default definePluginEntry({
     const zoneOf = (n) => zones?.get(n) || "";
     const more = cfg.longReplies?.enabled === false ? null
       : new MoreBuffer({ maxChars: cfg.longReplies?.maxChars ?? 650, keepMinutes: cfg.longReplies?.keepMinutes ?? 15 });
+    // How each person likes long answers: "more" (the first part, then say more) or "lines" (all of it
+    // as several short lines, like a story reply). Their own choice (the long_replies tool) wins over
+    // longReplies.linesFor, which wins over longReplies.style (default "more").
+    const styleFile = path.join(dir, "replystyle.json");
+    const readStyles = () => { try { return JSON.parse(fs.readFileSync(styleFile, "utf8")); } catch { return {}; } };
+    const linesFor = new Set((cfg.longReplies?.linesFor ?? []).map((n) => String(n).toLowerCase()));
+    const replyStyle = (n) => readStyles()[String(n ?? "").toLowerCase()] ?? (linesFor.has(String(n ?? "").toLowerCase()) ? "lines" : cfg.longReplies?.style === "lines" ? "lines" : "more");
+    const setReplyStyle = (n, style) => {
+      const all = readStyles();
+      all[String(n).toLowerCase()] = style;
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(`${styleFile}.tmp`, JSON.stringify(all, null, 1), { mode: 0o600 });
+      fs.renameSync(`${styleFile}.tmp`, styleFile);
+    };
     const peers = cfg.honcho?.enabled ? new PeerSync({ file: cfg.honcho.peersFile || path.join(os.homedir(), ".honcho", "openclaw-peers.json"), ownerMasks: owners }) : null;
     // Honcho's address and workspace default to the openclaw-honcho plugin's own settings.
     const honchoMem = (() => {
@@ -747,6 +761,9 @@ export default definePluginEntry({
         if (recentSends.has(k)) { log.info?.(`${ID}: dropped duplicate send to ${event.to}`); return { cancel: true, cancelReason: "duplicate of a reply sent seconds ago" }; }
         recentSends.set(k, now);
       }
+      // someone who'd rather not say "more" gets a long answer as several short lines instead
+      const askerNow = chan ? lastAsker.get(low(chan)) : "";
+      if (!lines && !fixed && !whole && askerNow && replyStyle(askerNow) === "lines") lines = true;
       // long answers: first part now, the rest on "more"
       const beforeMore = clean;
       if (chan && clean && more && on(chan, "longReplies") && !lines) clean = more.outgoing(chan, clean);
@@ -794,6 +811,7 @@ export default definePluginEntry({
       const senderId = tctx?.requesterSenderId ?? "";
       const from = nickOf(senderId) || "someone";
       const chan = chanFor(tctx, H.defaultChannel);
+      const dm = privateWith(tctx); // a private message: reminders asked for here stay private
       const owner = ownerOf(tctx, owners);
       const op = presence.isOp(chan, from);
       const say = (text) => ({ content: [{ type: "text", text }], details: {} });
@@ -847,13 +865,20 @@ export default definePluginEntry({
         parameters: p0({ id: { type: "number" } }, ["id"]),
         async execute(_id, p) { return owner ? out(chanlog.deleteQuote(p?.id)) : say("Only my owners can delete quotes."); } });
       if (reminders) tools.push(
-        { name: "remind", description: `Set a reminder; ${sendAsBot ? "you deliver it yourself when it is due" : `${helperNick}, your helper, delivers it`}. 'when' like "20m", "at 6pm", "tomorrow at 9am" in 'timezone' (default: the asker's saved time zone, else ${tz}). 'via': channel, private ('pm me', 'msg me', 'query me') or notice ('notice me'); private and notice only to the asker. 'repeat': daily, weekdays, weekly. Write 'line' as the reminder in your own voice.`,
+        { name: "remind", description: `Set a reminder; ${sendAsBot ? "you deliver it yourself when it is due" : `${helperNick}, your helper, delivers it`}. 'when' like "20m", "at 6pm", "tomorrow at 9am" in 'timezone' (default: the asker's saved time zone, else ${tz}). 'via': channel, private ('pm me', 'msg me', 'query me') or notice ('notice me'); private and notice only to the asker. Asked for in a private message, it comes privately unless they ask for the channel. 'repeat': daily, weekdays, weekly. Write 'line' as the reminder in your own voice.`,
           parameters: p0({ when: { type: "string" }, what: { type: "string" }, to: { type: "string" }, via: { type: "string", enum: ["channel", "private", "notice"] },
             timezone: { type: "string" }, repeat: { type: "string", enum: ["daily", "weekdays", "weekly"] }, line: { type: "string" } }, ["when", "what"]),
-          async execute(_id, p) { return out(await reminders.create({ from, to: p?.to, what: p?.what, when: p?.when, via: p?.via, isAdmin: owner, timeZone: p?.timezone || zoneOf(from) || undefined, line: p?.line, repeat: p?.repeat, chan: /^[#&]/.test(chan) ? chan : undefined })); } },
+          async execute(_id, p) { return out(await reminders.create({ from, to: p?.to, what: p?.what, when: p?.when, via: p?.via || (dm ? "private" : undefined), isAdmin: owner, timeZone: p?.timezone || zoneOf(from) || undefined, line: p?.line, repeat: p?.repeat, chan: !dm && /^[#&]/.test(chan) ? chan : undefined, private: Boolean(dm) })); } },
+        { name: "long_replies", description: "How the asker likes long answers: more (the first part, then they say \"more\" for the rest) or lines (all of it at once as several short lines). Set it when they ask; with no style, says theirs.",
+          parameters: p0({ style: { type: "string", enum: ["more", "lines"] } }),
+          async execute(_id, p) {
+            if (!p?.style) return say(`${from} gets long answers ${replyStyle(from) === "lines" ? "as several short lines" : "in parts: say more for the next one"}.`);
+            setReplyStyle(from, p.style);
+            return say(p.style === "lines" ? `Done: ${from} gets long answers as several short lines from now on, no "say more".` : `Done: ${from} gets long answers in parts again; say "more" for the next one.`);
+          } },
         { name: "reminders", description: "List pending reminders (owners: all), or cancel one by number.",
           parameters: p0({ cancel: { type: "string" }, all: { type: "boolean" } }),
-          async execute(_id, p) { return p?.cancel ? out(await reminders.cancel({ nick: from, id: p.cancel, isAdmin: owner })) : out(reminders.list({ nick: from, all: p?.all === true && owner })); } },
+          async execute(_id, p) { return p?.cancel ? out(await reminders.cancel({ nick: from, id: p.cancel, isAdmin: owner })) : out(reminders.list({ nick: from, all: p?.all === true && owner, inChannel: !dm })); } },
         { name: "birthday_set", description: "Save a birthday (own; owners any). The helper greets them at 9am their time.",
           parameters: p0({ date: { type: "string" }, nick: { type: "string" }, timezone: { type: "string" } }, ["date"]),
           async execute(_id, p) { return out(birthdays.set({ nick: p?.nick, date: p?.date, by: from, isAdmin: owner, timeZone: p?.timezone || zoneOf(p?.nick) || undefined, chan: /^[#&]/.test(chan) ? chan : undefined })); } },
@@ -919,7 +944,7 @@ export default definePluginEntry({
         } });
       return tools;
     }, { names: ["irc_seen", "irc_search", "irc_about", "irc_catchup", "irc_tell", "irc_quote_add", "irc_quote", "irc_karma", "channel_stats", "irc_quote_delete",
-      "remind", "reminders", "birthday_set", "birthdays", "irc_who", "irc_quiet", "irc_privacy", "irc_guard", "irc_links", "person_time"] });
+      "remind", "reminders", "long_replies", "birthday_set", "birthdays", "irc_who", "irc_quiet", "irc_privacy", "irc_guard", "irc_links", "person_time"] });
 
     log.info?.(`${ID}: ready (nick ${nick || "unset"}, helper ${helperMode}${helperMode !== "off" ? ` as ${helperNick}` : ""}, ignoring ${gate.ignoreList().join(", ") || "nobody"})`);
   },

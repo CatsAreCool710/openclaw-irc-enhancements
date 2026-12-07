@@ -157,6 +157,18 @@ try { await sendIrcOnce({ host: "127.0.0.1", port: S2.port, tls: false, nick: "H
 S2.close();
 ok(err && /can't join/.test(err.message), "banned from channel reported as an error (so it retries)");
 
+console.log("private reminders");
+{
+  const R = new Reminders({ file: path.join(dir, "private.json"), now: () => now, timeZone: AK, botNick: "Delaney", channel: "#c" });
+  const r = await R.create({ from: "amy", what: "call the doctor", when: "2h", via: "private", private: true });
+  ok(r.ok && /private message you/.test(r.message), r.message);
+  ok(/call the doctor/.test(R.list({ nick: "amy" }).message), "her DM list shows it");
+  const pub = R.list({ nick: "amy", inChannel: true }).message;
+  ok(!/doctor/.test(pub) && /private: ask me in a private message/.test(pub), pub);
+  await R.create({ from: "amy", what: "pizza", when: "3h", chan: "#c" });
+  ok(/pizza/.test(R.list({ nick: "amy", inChannel: true }).message), "a channel one still shows in the channel");
+}
+
 fs.rmSync(dir, { recursive: true });
 console.log(fails ? `${fails} FAILED` : "all reminders tests passed");
 process.exit(fails ? 1 : 0);

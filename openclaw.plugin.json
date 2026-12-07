@@ -26,7 +26,8 @@
       "irc_privacy",
       "irc_guard",
       "irc_links",
-      "person_time"
+      "person_time",
+      "long_replies"
     ]
   },
   "configSchema": {
@@ -413,6 +414,21 @@
           "keepMinutes": {
             "type": "number",
             "description": "How long the rest waits for \"more\" (default 15)."
+          },
+          "style": {
+            "type": "string",
+            "enum": [
+              "more",
+              "lines"
+            ],
+            "description": "How long answers go out by default: \"more\" (first part, then say more; the default) or \"lines\" (several short lines)."
+          },
+          "linesFor": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Nicks who get long answers as several short lines instead of \"say more\" (each person can also choose with the long_replies tool)."
           }
         }
       },
