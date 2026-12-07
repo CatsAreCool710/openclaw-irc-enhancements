@@ -330,6 +330,34 @@ export default definePluginEntry({
       if (helperMode === "linger" && !holds.size) releaseIfFree();
     };
     globalThis[HELPER_SEND] = helperSend; // other plugins (poll results...) can speak through the helper
+    // Kicks for games, and nothing else. This is NOT a tool: the model can never call it, and no
+    // message can ask for it. Only a game's own code (chat-games, when a bomb goes off on someone who
+    // turned kicks on for themselves, in a channel where an owner switched them on) calls it, and it
+    // still checks everything itself: one of the bot's channels, the bot is an operator there, a plain
+    // nick that isn't the bot, a short reason, and at most one kick per channel every 20 seconds and per
+    // person every 5 minutes.
+    const kickedAt = new Map();
+    globalThis[Symbol.for("openclaw.irc-enhancements.gameKick")] = ({ chan, nick: who, reason, game }) => {
+      const c = String(chan ?? ""), n = String(who ?? "");
+      if (!/^[#&][^\s,:\0]{1,49}$/.test(c) || !botChannels().includes(low(c))) return { ok: false, why: "not one of my channels" };
+      if (!/^[A-Za-z0-9_\-\[\]\^{}|`]{1,30}$/.test(n) || low(n) === low(nick) || low(n) === low(helperNick ?? "")) return { ok: false, why: "not a nick I can kick" };
+      if (!["bomb"].includes(game)) return { ok: false, why: "not a game that kicks" };
+      if (!presence.isOp(c, nick)) return { ok: false, why: "I'm not an operator there" };
+      const now = Date.now();
+      if (now - (kickedAt.get(`chan ${low(c)}`) ?? 0) < 20_000 || now - (kickedAt.get(`nick ${low(n)}`) ?? 0) < 5 * 60_000) return { ok: false, why: "too soon" };
+      const bot = liveBot();
+      if (!bot) return { ok: false, why: "not connected" };
+      kickedAt.set(`chan ${low(c)}`, now); kickedAt.set(`nick ${low(n)}`, now);
+      // a short reason: control codes out, at most 100 bytes (cut on a whole character), so the whole
+      // line stays far under IRC's 510 whatever the server's KICKLEN
+      let why = String(reason ?? "Boom!").replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim() || "Boom!";
+      const room = Math.min(100, 500 - Buffer.byteLength(`KICK ${c} ${n} :`, "utf8"));
+      while (Buffer.byteLength(why, "utf8") > room) why = Array.from(why).slice(0, -1).join("");
+      try { bot.__sendLine(`KICK ${c} ${n} :${why}`); log.info?.(`${ID}: game kick (${game}) of ${n} in ${c}`); return { ok: true }; }
+      catch (e) { return { ok: false, why: e.message }; }
+    };
+    // other plugins can ask whether someone opted out of being logged (the swear jar leaves them out)
+    globalThis[Symbol.for("openclaw.irc-enhancements.optedOut")] = (n) => optedOut(n);
     const report = (text) => { if ((cfg.reportTo ?? []).length && helperMode !== "off") helperSend(cfg.reportTo.map((to) => ({ to, text }))).catch(() => {}); };
 
     // Presence (needs the helper in the channel: mode "always", or while lingering).
