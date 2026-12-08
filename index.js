@@ -480,6 +480,11 @@ export default definePluginEntry({
     const reminders = helperMode === "off" ? null : new Reminders({ file: path.join(dir, "reminders.json"), channel: H.defaultChannel || "", timeZone: tz, botNick: sendAsBot ? "I" : helperNick,
       send: helperSend, maxPerPerson: H.maxRemindersPerPerson ?? 3, maxDays: H.maxReminderDays ?? 7 });
     const birthdays = helperMode === "off" ? null : new Birthdays({ file: path.join(dir, "birthdays.json"), defaultZone: tz, defaultChan: H.defaultChannel || "", hour: H.birthdayHour ?? 9 });
+    // the games plugin's birthday command uses these (people set their own; their saved time zone)
+    if (birthdays) globalThis[Symbol.for("openclaw.irc-enhancements.birthdays")] = {
+      set: (o) => birthdays.set({ ...o, timeZone: o?.timeZone || zoneOf(o?.nick || o?.by) || undefined }),
+      forget: (o) => birthdays.forget(o), get: (n) => birthdays.get(n), upcoming: (o) => birthdays.upcoming(o),
+    };
     const ops = new Ops({
       file: path.join(dir, "ops.json"), reportTo: cfg.reportTo ?? [], send: (m) => helperSend(m), timeZone: tz, botNick: nick || "The bot",
       downAlertMs: (cfg.reports?.disconnectAlertMinutes ?? 5) * 60_000, reportHour: cfg.reports?.hour ?? 9,
@@ -500,8 +505,17 @@ export default definePluginEntry({
       // a hold nobody refreshed in a while (a game abandoned mid-way) lets the helper go
       for (const [id, h] of holds) if (Date.now() - h.t > (H.holdMinutes ?? 40) * 60_000) { holds.delete(id); log.info?.(`${ID}: helper hold ${id} expired`); releaseIfFree("bye for now"); }
       reminders.tick().catch((e) => log.warn?.(`${ID}: reminder tick failed: ${e}`));
-      const greet = birthdays.due().filter((b) => b.chan && on(b.chan, "birthdays") && !optedOut(b.nick));
-      if (greet.length) helperSend(greet.map((b) => ({ to: b.chan, text: b.text, remember: true }))).catch((e) => log.warn?.(`${ID}: birthday greeting failed: ${e}`));
+      // a birthday greeting waits until they've said something in the channel that day (when the
+      // games plugin can tell), then comes in the bot's own voice, with the stock line as a fallback
+      const around = globalThis[Symbol.for("openclaw.chat-games.around")];
+      const voice = globalThis[Symbol.for("openclaw.chat-games.voice")];
+      const greet = birthdays.due((b) => b.chan && on(b.chan, "birthdays") && !optedOut(b.nick) && (typeof around !== "function" || around(b.chan, b.nick, 30 * 60_000)));
+      for (const b of greet) {
+        if (typeof voice === "function") voice(b.chan, `[birthday] It's ${b.nick}'s birthday today, and they're in the channel. Wish them a happy birthday in your own voice, ` +
+          `warm and short, one message under 350 characters that includes this line word for word: "${b.text}" Don't call any tools.`, b.text)
+          .catch((e) => log.warn?.(`${ID}: birthday greeting failed: ${e}`));
+        else helperSend([{ to: b.chan, text: b.text, remember: true }]).catch((e) => log.warn?.(`${ID}: birthday greeting failed: ${e}`));
+      }
       if (ticks % 8 === 0 && (cfg.reportTo ?? []).length) {
         if (cfg.reports?.disconnects !== false) ops.checkConnection().catch(() => {});
         ops.dailyReport().catch(() => {});
