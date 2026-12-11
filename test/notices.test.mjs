@@ -11,6 +11,8 @@ const drop = [
   "⚠️ Memory maintenance temporarily failed; continuing your reply.",
   "🧹 Compacting context...", "🧹 Compaction complete", "🧹 Compaction incomplete", "🧹 Compaction not needed",
   "🧹 Server-side compaction complete (120k → 40k)",
+  "OpenClaw couldn't finish this reply. For details, open Settings → Logs in the OpenClaw app or run `openclaw logs --follow` in your terminal.",
+  "bash is disabled. Set commands.bash=true to enable. Docs: https://docs.openclaw.ai/tools/slash-commands#configuration",
 ];
 const keep = [
   "Compaction is what squishes old chat into a summary, Jerry.",
@@ -19,6 +21,8 @@ const keep = [
   "⚠️ Confirm /new This starts a fresh session and discards the current conversation history.",
   "Continuing with the story: the cat won.",
   "the compaction complete message is spam lol",
+  "Yeah, bash is great for that, Kyle.",
+  "I couldn't finish this reply without coffee.",
 ];
 for (const t of drop) ok(isMaintenanceNotice(t), `drops: ${t.slice(0, 60)}`);
 for (const t of keep) ok(!isMaintenanceNotice(t), `keeps: ${t.slice(0, 60)}`);
