@@ -673,7 +673,9 @@ export default definePluginEntry({
       if (!isCommand) {
         const q = quiet.blocks({ chan, isOwner: owner, isOp: presence.isOp(chan, who) });
         if (q) { log.info?.(`${ID}: hold ${who}: ${q}`); return { handled: true }; }
-        const gd = guard?.inbound({ chan, nick: who, isOwner: owner });
+        // a game move the plugin already answered itself has been counted by the game: holding its
+        // reply would leave the other player waiting for a turn they never hear about. No model run either.
+        const gd = pass?.reply ? null : guard?.inbound({ chan, nick: who, isOwner: owner });
         if (gd && !gd.ok) {
           log.info?.(`${ID}: hold ${who}: ${gd.reason}`);
           if (gd.newlyBlocked) report(`Ignoring ${who} in ${chan} for ${cfg.guard?.loopBlockMinutes ?? 30} minutes: it looked like a bot loop.`);
