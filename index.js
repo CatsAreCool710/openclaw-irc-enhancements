@@ -242,16 +242,37 @@ export default definePluginEntry({
     };
     // After a dropped connection OpenClaw reconnects at once, and while the old connection still
     // holds the nick (until the server times it out) it settles for a fallback like "Juniper_" and
-    // keeps it. Without a NickServ password it never asks for the real nick again, so we do: at most
-    // once a minute while on a fallback. The server says no (433) until the old one is gone.
+    // keeps it. It identified to NickServ as the fallback nick, which doesn't log in to the real
+    // account, so taking the nick back bare gets it renamed to a Guest nick for not identifying.
+    // So, at most once a minute while on a fallback: log in to the account by name, ghost the old
+    // connection, then take the nick, and identify once more when it's ours.
     let reclaimAt = 0;
+    const nickservPassword = () => {
+      const ns = ircConf().nickserv ?? {};
+      if (ns.enabled === false) return "";
+      if (ns.password) return String(ns.password).trim();
+      try { return ns.passwordFile ? fs.readFileSync(String(ns.passwordFile).replace(/^~(?=[/]|$)/, os.homedir()), "utf8").trim() : ""; } catch { return ""; }
+    };
     const reclaimNick = () => {
       const c = liveBot();
       const cur = String(c?.nick ?? "").trim();
       if (!c || !nick || !cur || low(cur) === low(nick) || Date.now() - reclaimAt < 60_000) return;
       reclaimAt = Date.now();
-      try { c.__sendLine(`NICK ${nick}`); log.info?.(`${ID}: on fallback nick ${cur}; asking for ${nick} back`); }
-      catch (e) { log.warn?.(`${ID}: couldn't ask for ${nick} back: ${e.message}`); }
+      const ns = ircConf().nickserv?.service || "NickServ";
+      const pw = nickservPassword();
+      try {
+        if (pw) {
+          c.__sendLine(`PRIVMSG ${ns} :IDENTIFY ${nick} ${pw}`);
+          c.__sendLine(`PRIVMSG ${ns} :GHOST ${nick}`);
+        }
+        setTimeout(() => {
+          try {
+            c.__sendLine(`NICK ${nick}`);
+            log.info?.(`${ID}: on fallback nick ${cur}; asking for ${nick} back${pw ? " (identified to its account first)" : ""}`);
+            if (pw) setTimeout(() => { try { if (low(String(c.nick ?? "")) === low(nick)) c.__sendLine(`PRIVMSG ${ns} :IDENTIFY ${pw}`); } catch {} }, 4000).unref?.();
+          } catch (e) { log.warn?.(`${ID}: couldn't ask for ${nick} back: ${e.message}`); }
+        }, pw ? 3000 : 0).unref?.();
+      } catch (e) { log.warn?.(`${ID}: couldn't ask for ${nick} back: ${e.message}`); }
     };
     // The bot's own channel status, from its own connection (needs scripts/irc-line-hook.mjs): asks
     // for each channel's member list when it first hooks a connection, then follows mode changes.
