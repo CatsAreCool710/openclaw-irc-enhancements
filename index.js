@@ -15,7 +15,7 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { IrcFollowupGate, sanitizeReply, stripNameNudge } from "./lib/gate.js";
 import { ChannelLog, notReallyAround } from "./lib/chanlog.js";
-import { isMaintenanceNotice, isSilenceLeak } from "./lib/notices.js";
+import { isMaintenanceNotice, isSilenceLeak, stripReasoningLeak } from "./lib/notices.js";
 import { Bursts } from "./lib/burst.js";
 import { LinkVectors } from "./lib/linkvec.js";
 import { Reminders } from "./lib/reminders.js";
@@ -807,8 +807,14 @@ export default definePluginEntry({
     api.on("message_sending", (event, ctx) => {
       if (ctx?.channelId !== CHANNEL) return;
       const chan = chanOf(event.to);
+      // the model's reasoning written into the reply: send only the reply after it, or nothing
+      const leak = stripReasoningLeak(event.content);
+      if (leak.leaked) {
+        log.warn?.(`${ID}: removed reasoning from a reply to ${event.to}${leak.text ? "" : " (nothing left to send)"}: "${String(event.content).slice(0, 160)}"`);
+        if (!leak.text) return { cancel: true, cancelReason: "reasoning in the reply" };
+      }
       // a reply that says NO_REPLY anywhere was meant to be silence: send nothing
-      if (isSilenceLeak(event.content)) {
+      if (isSilenceLeak(leak.text)) {
         log.warn?.(`${ID}: dropped a reply that meant to stay silent: "${String(event.content).slice(0, 160)}"`);
         return { cancel: true, cancelReason: "NO_REPLY with extra text" };
       }
@@ -826,7 +832,7 @@ export default definePluginEntry({
       // Other plugins fix the text first (a game restoring a result the model reworded), then the
       // usual cleanup, duplicate check and splitting apply to the fixed text. OpenClaw gives every
       // plugin's message_sending hook the original text, so this keeps them from overriding each other.
-      let text = event.content;
+      let text = leak.text;
       let fixed = false; // a game fixed the text: send it as it is, never split
       let whole = false; // a game says this line carries its text: keep it in one line
       let lines = false; // a story reply: several short lines, never "say more"

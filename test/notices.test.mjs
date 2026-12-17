@@ -1,4 +1,4 @@
-import { isMaintenanceNotice, isSilenceLeak } from "../lib/notices.js";
+import { isMaintenanceNotice, isSilenceLeak, stripReasoningLeak } from "../lib/notices.js";
 
 let fails = 0;
 const ok = (c, l) => { console.log(`  ${c ? "OK " : "BAD"} ${l}`); if (!c) fails++; };
@@ -29,5 +29,18 @@ for (const t of keep) ok(!isMaintenanceNotice(t), `keeps: ${t.slice(0, 60)}`);
 console.log("replies that meant to stay silent");
 for (const t of ['NO_REPLY', 'Dane, that "lol" was aimed at my grow-tip refusal, so NO_REPLY.', "Not for me. NO_REPLY", "NO_REPLY (talking to Kyle)"]) ok(isSilenceLeak(t), `drops: ${t}`);
 for (const t of ["No reply from the tent yet.", "I replied no.", "NO_REPLY_TOKEN is a variable name", "Use MY_NO_REPLY here"]) ok(!isSilenceLeak(t), `keeps: ${t}`);
+console.log("reasoning written into the reply");
+{
+  const leaks = ["This is a follow-up from sam after our exchange. They're saying \"le sigh. still no snowballz\" — that's about the weather and the lack of snow, likely continuing our conversation about Ohio getting fog instead of snow tomorrow.\n\nThis is addressed TO me (continuing our chat), not about me. I should reply with a brief, playful response matching their vibe.\n\nThey mentioned wanting snowballz but apparently Ohio's not cooperating. I'll keep it short and match their energy.\n\nWell, Ohio's clearly never heard of your standards. It's plotting fog instead of actual precipitation that would make a snowball worth a damn. Bet it'll apologize when that 20°F low hits tomorrow.", "NO_REPLY\n\nWait — sam is talking TO me here, continuing our conversation about the weather and Ohio. They're reacting to my last message about fog instead of snow. The \"le sigh\" comment and now \"ya better fix that internal monologue lol\" suggests they're commenting on something I said or the lack of snowball weather.\n\nThis is a follow-up to me. I should reply with a brief, playful response matching their energy and keeping it short per SOUL.md guidelines.I thought my internal monologue was working fine! Maybe Ohio needs to hear directly from the sky that it's time to dump some actual precipitation instead of just teasing us with fog."];
+  const a = stripReasoningLeak(leaks[0]);
+  ok(a.leaked && a.text.startsWith("Well, Ohio's clearly never heard") && !/I should|their energy/.test(a.text), `kept only the reply: ${a.text.slice(0, 70)}`);
+  const b = stripReasoningLeak(leaks[1].replace(/^NO_REPLY\s*/, ""));
+  ok(b.leaked && b.text.startsWith("I thought my internal monologue was working fine!") && !/SOUL/.test(b.text), `kept only the reply: ${b.text.slice(0, 70)}`);
+  const c = stripReasoningLeak("This is a follow-up from sam. I should reply with a brief joke, matching their vibe.");
+  ok(c.leaked && c.text === "", "all thinking, no reply: nothing to send");
+  for (const t of ["I should check the docs on that, boss.", "They're saying snow by Friday, so I should reply to the landlord.",
+    "Match their energy? Sam never matches anyone's energy.", "The user manual says hold the power button."])
+    ok(!stripReasoningLeak(t).leaked, `keeps: ${t}`);
+}
 console.log(fails ? `${fails} FAILED` : "all notice tests passed");
 process.exit(fails ? 1 : 0);
