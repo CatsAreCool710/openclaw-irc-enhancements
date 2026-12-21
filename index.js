@@ -49,6 +49,8 @@ const HELPER_CLIENT = Symbol.for("openclaw.irc-enhancements.helperClient");
 const HONCHO_FEED = Symbol.for("openclaw.irc-enhancements.honchoFeed");
 // Lines the helper posts to start a bot turn for another plugin: Map token -> { note, for, id, expires }.
 const HELPER_TRIGGERS = Symbol.for("openclaw.irc-enhancements.helperTriggers");
+const JOIN_LISTENERS = Symbol.for("openclaw.irc-enhancements.onJoin");
+const ZONES_API = Symbol.for("openclaw.irc-enhancements.zones");
 // Plugins that fix the bot's outgoing text before cleanup: Map id -> ({ chan, to, text }) => text | { text?, whole } | undefined.
 // whole: the line carries game text, so it's never split into several lines.
 const OUTGOING_FIXERS = Symbol.for("openclaw.irc-enhancements.outgoing");
@@ -112,7 +114,22 @@ export default definePluginEntry({
     const optedOut = (n) => Boolean(privacy?.isOptedOut(n));
     if (chanlog) globalThis[LINK_TITLE] = (url, title) => chanlog.setTitle(url, title);
     const zones = cfg.timeZones === false ? null : new PersonZones({ file: path.join(dir, "timezones.json") });
-    const zoneOf = (n) => zones?.get(n) || "";
+    // someone's own zone, else the zone of the place they saved for the weather (chat-games), else nothing
+    const zoneOf = (n) => zones?.get(n) || (() => { try { return validZone(globalThis[Symbol.for("openclaw.chat-games.placeZone")]?.(n)); } catch { return ""; } })() || "";
+    // for other plugins: time zones by nick
+    globalThis[ZONES_API] = {
+      zoneOf, own: (n) => zones?.get(n) || "",
+      set: (o) => (zones ? zones.set(o) : { ok: false, message: "Time zones are switched off." }),
+      clear: (n) => zones?.forgetNick(n) || "",
+      describe: (n, asker) => {
+        const z = zoneOf(n);
+        if (!z) return { ok: false, message: `I don't know ${n}'s time zone. They can set it with their place or zone.` };
+        const t = Date.now(), base = zoneOf(asker) || tz;
+        const d = offsetMinutes(z, t) - offsetMinutes(base, t), h = Math.floor(Math.abs(d) / 60), m = Math.abs(d) % 60;
+        const rel = low(n) === low(asker) || !asker ? "" : d ? `, ${[h ? `${h} hour${h === 1 ? "" : "s"}` : "", m ? `${m} minutes` : ""].filter(Boolean).join(" ")} ${d > 0 ? "ahead of" : "behind"} ${zoneOf(asker) ? "you" : `${base} time`}` : ", the same time as you";
+        return { ok: true, zone: z, own: Boolean(zones?.get(n)), message: `It's ${localTime(z, t)} for ${n} (${z}${rel}).` };
+      },
+    };
     const more = cfg.longReplies?.enabled === false ? null
       : new MoreBuffer({ maxChars: cfg.longReplies?.maxChars ?? 650, keepMinutes: cfg.longReplies?.keepMinutes ?? 15 });
     // How each person likes long answers: "more" (the first part, then say more) or "lines" (all of it
@@ -328,7 +345,14 @@ export default definePluginEntry({
       catch (e) { log.warn?.(`${ID}: presence from a ${line?.command} line failed: ${e?.stack ?? e}`); return; }
       if (String(line?.command) === "366" && line.params?.[1]) log.info?.(`${ID}: ${presence.here(line.params[1]).length} people in ${line.params[1]}`);
       if (!ev) return;
-      if (ev.kind === "join" && !ev.self) maybeGreet(ev.chan, ev.nick);
+      if (ev.kind === "join" && !ev.self) {
+        // other plugins (chat-games' add-ons) hear about joins too
+        const away = presence.lastLeft(ev.nick, ev.chan)?.t;
+        for (const fn of (globalThis[JOIN_LISTENERS] instanceof Map ? globalThis[JOIN_LISTENERS] : new Map()).values()) {
+          try { fn({ chan: ev.chan, nick: ev.nick, awayMs: away ? Date.now() - away : null, split: Boolean(ev.split) }); } catch (e) { log.warn?.(`${ID}: a join listener failed: ${e}`); }
+        }
+        maybeGreet(ev.chan, ev.nick);
+      }
       else if (ev.kind === "quit") { greeter.quit(ev.nick, ev.split); for (const k of pendingGreets.keys()) if (k.endsWith(`\u0000${low(ev.nick)}`)) { clearTimeout(pendingGreets.get(k)); pendingGreets.delete(k); } }
       else if (ev.kind === "part" || ev.kind === "kick") { const k = greetKey(ev.chan, ev.nick); clearTimeout(pendingGreets.get(k)); pendingGreets.delete(k); }
       else if (ev.kind === "nick") { greeter.rename(ev.old, ev.nick); gate.renameNick(ev.old, ev.nick); }
@@ -1127,7 +1151,7 @@ export default definePluginEntry({
             if (optedOut(who)) return say(`${who} asked not to be remembered.`);
             return out(zones.set({ nick: who, zone: p.set_time_zone, by: from, isAdmin: owner }));
           }
-          return out(zones.describe(who, { askerZone: zoneOf(from), defaultZone: tz, asker: from }));
+          return out(globalThis[ZONES_API].describe(who, from));
         } });
       tools.push({ name: "irc_quiet", description: "Quiet the bot in this channel (owners or channel operators): minutes (default 30), mode silent (only owners and ops get through) or owners (only owners). Pass off true to lift it, or nothing to see the state.",
         parameters: p0({ minutes: { type: "number" }, mode: { type: "string", enum: ["silent", "owners"] }, off: { type: "boolean" } }),
