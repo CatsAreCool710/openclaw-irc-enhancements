@@ -420,6 +420,9 @@ export default definePluginEntry({
     };
     // other plugins can ask whether someone opted out of being logged (the swear jar leaves them out)
     globalThis[Symbol.for("openclaw.irc-enhancements.optedOut")] = (n) => optedOut(n);
+    // the IRC plugin's dm-guests patch asks: may this nick message me privately? Yes when they're in
+    // one of my channels right now and not ignored (config dmGuests: false turns it off)
+    globalThis[Symbol.for("openclaw.irc-enhancements.dmGuest")] = (n) => cfg.dmGuests !== false && Boolean(n) && !gate.isIgnored(n) && botChannels().some((ch) => presence.isHere(ch, n));
     const report = (text) => { if ((cfg.reportTo ?? []).length && helperMode !== "off") helperSend(cfg.reportTo.map((to) => ({ to, text }))).catch(() => {}); };
 
     // Presence (needs the helper in the channel: mode "always", or while lingering).
