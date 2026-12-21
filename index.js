@@ -33,7 +33,7 @@ import { SelfOps } from "./lib/selfops.js";
 import { Guard } from "./lib/guard.js";
 import { Quiet } from "./lib/quiet.js";
 import { Privacy, POLICY } from "./lib/privacy.js";
-import { PersonZones, localTime } from "./lib/zones.js";
+import { PersonZones, localTime, validZone, offsetMinutes } from "./lib/zones.js";
 import { MoreBuffer } from "./lib/more.js";
 import { splitChatty, splitGameLine, splitStory, typingDelayMs } from "./lib/split.js";
 import { slapNote, SlapLimit, SLAP_RE } from "./lib/slap.js";
