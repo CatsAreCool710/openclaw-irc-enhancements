@@ -1089,7 +1089,8 @@ export default definePluginEntry({
           const here = who ? (presence.isHere(chan, who) ? `${who} is in ${chan} right now.` : `${who} isn't in ${chan} right now.`) : presence.describeHere(chan);
           return say(`${lines.length ? `In the last ${hours} hours${who ? ` for ${who}` : ""}:\n${lines.join("\n")}` : `Nothing${who ? ` for ${who}` : ""} in the last ${hours} hours that I saw.`}\n${here}`);
         } });
-      tools.push({ name: "irc_greet", description: "Greetings when people join: you say hello in your own voice when someone who asked for it comes back after a few hours. Nobody is greeted until they ask. " +
+      tools.push({ name: "irc_greet", description: "Use this (not memory notes) whenever someone asks to be greeted, or not, when they join or come back ('greet me when I come back', 'say hi when I log on', 'greet me like a pirate', 'stop greeting me'): only this tool makes it happen. " +
+          "You say hello in your own voice when someone who asked for it comes back after a few hours. Nobody is greeted until they ask. " +
           "action on / off: start or stop greeting the asker (owners and ops can do it for anyone with nick). note: how someone likes to be greeted (up to 150 characters; it also turns theirs on; empty clears it), " +
           "for the asker or, for owners and ops, anyone. channel_off / channel_on: switch greetings off or back on for this whole channel (owners and ops; on unless switched off). status: the channel's switch and someone's setting.",
         parameters: p0({ action: { type: "string", enum: ["channel_on", "channel_off", "off", "on", "note", "status"] }, nick: { type: "string" }, note: { type: "string" } }, ["action"]),
