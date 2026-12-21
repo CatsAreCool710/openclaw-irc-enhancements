@@ -48,6 +48,24 @@ feed(":srv 001 Bot :welcome");
 ok(!P.isHere("#c", "amy_away"), "a reconnect forgets who's where");
 ok(feedPresence(P, null, "Bot") === null && feedPresence(P, { command: "JOIN", params: [] }, "Bot") === null, "junk is ignored");
 
+// ---- another copy of the plugin (tools) reads what the live copy saved ----
+{
+  const fs = await import("node:fs"), os = await import("node:os"), path = await import("node:path");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pres-"));
+  const live = new Presence({ file: path.join(dir, "p.json"), now: () => now });
+  live.names("#c", [{ nick: "amy", modes: ["o"] }, { nick: "sam", modes: [] }]);
+  live.join({ chan: "#c", nick: "dave" });
+  live.save();
+  const tool = new Presence({ file: path.join(dir, "p.json"), now: () => now });
+  tool.refresh();
+  ok(tool.here("#c").join(",") === "amy,sam,dave" && tool.isOp("#c", "amy") && tool.history("#c").length === 1, "a tool copy sees who's here and what happened");
+  const g1 = new Greeter({ file: path.join(dir, "g.json"), now: () => now }), g2 = new Greeter({ file: path.join(dir, "g.json"), now: () => now });
+  g2.setOff("amy", true, "amy");
+  await new Promise((r) => setTimeout(r, 20));
+  ok(g1.pref("amy")?.off === true, "greetings turned off in one copy are off in the other");
+  fs.rmSync(dir, { recursive: true, force: true });
+}
+
 // ---- greeting ----
 const H = 3_600_000;
 const G = new Greeter({ now: () => now });

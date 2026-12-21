@@ -306,7 +306,14 @@ export default definePluginEntry({
       hookedClient = c;
       selfOps.reset();
       presence.reset();
-      globalThis[HOOK_OFF] = c.__onLine((line, me) => { selfOps.line(line, me); watchKick(line); livePresence(line, me); });
+      // each listener on its own: one that throws doesn't keep the others from the line
+      let hookErrors = 0;
+      const guarded = (what, f) => { try { f(); } catch (e) { if (hookErrors++ < 5) log.warn?.(`${ID}: ${what} failed on a line: ${e?.stack ?? e}`); } };
+      globalThis[HOOK_OFF] = c.__onLine((line, me) => {
+        guarded("channel status", () => selfOps.line(line, me));
+        guarded("kick watch", () => watchKick(line));
+        guarded("presence", () => livePresence(line, me));
+      });
       for (const ch of botChannels()) { try { c.__sendLine(`NAMES ${ch}`); } catch {} }
       log.info?.(`${ID}: following my own channel status`);
     };
@@ -318,7 +325,8 @@ export default definePluginEntry({
     function livePresence(line, me) {
       let ev;
       try { ev = feedPresence(presence, line, me, { prefixes: selfOps.prefixes, modesOf: (c, n) => selfOps.memberModes(c, n) }); }
-      catch (e) { log.warn?.(`${ID}: presence from a line failed: ${e.message}`); return; }
+      catch (e) { log.warn?.(`${ID}: presence from a ${line?.command} line failed: ${e?.stack ?? e}`); return; }
+      if (String(line?.command) === "366" && line.params?.[1]) log.info?.(`${ID}: ${presence.here(line.params[1]).length} people in ${line.params[1]}`);
       if (!ev) return;
       if (ev.kind === "join" && !ev.self) maybeGreet(ev.chan, ev.nick);
       else if (ev.kind === "quit") { greeter.quit(ev.nick, ev.split); for (const k of pendingGreets.keys()) if (k.endsWith(`\u0000${low(ev.nick)}`)) { clearTimeout(pendingGreets.get(k)); pendingGreets.delete(k); } }
@@ -537,7 +545,8 @@ export default definePluginEntry({
         }
       });
     }
-    every(60_000, () => { if (presence.dirty) { presence.dirty = false; presence.save(); } });
+    // the copy following the connection saves who's where every few seconds; others read it
+    every(5_000, () => { if (hookedClient && presence.dirty) { presence.dirty = false; try { presence.save(); } catch (e) { log.warn?.(`${ID}: saving presence failed: ${e.message}`); } } });
 
     // Private messages to the helper: privacy commands anyone can use without the bot.
     async function privateCommand(e) {
@@ -982,6 +991,7 @@ export default definePluginEntry({
 
     // ---------- tools ----------
     api.registerTool((tctx) => {
+      if (!hookedClient) presence.refresh(); // tools may run in a copy that isn't following the connection
       const senderId = tctx?.requesterSenderId ?? "";
       const from = nickOf(senderId) || "someone";
       const chan = chanFor(tctx, H.defaultChannel);
@@ -998,6 +1008,7 @@ export default definePluginEntry({
           async execute(_id, p) {
             const n = String(p?.nick ?? "");
             if (optedOut(n)) return say(`${n} asked not to be logged.`);
+            if (!hookedClient) presence.refresh();
             const s = chanlog.seen(n).text;
             const ev = presence.lastEvent(n);
             const extra = ev ? ` Last channel event: ${ev.kind === "nick" ? `changed nick to ${ev.detail}` : ev.kind}${ev.kind !== "nick" && ev.detail ? ` (${ev.detail})` : ""} ${Math.round((Date.now() - ev.t) / 60_000)} minutes ago in ${ev.chan}.` : "";
@@ -1061,13 +1072,14 @@ export default definePluginEntry({
           async execute(_id, p) { return p?.forget ? out(birthdays.forget({ nick: p?.nick, by: from, isAdmin: owner })) : out(p?.nick ? birthdays.get(p.nick) : birthdays.upcoming({ days: p?.days ?? 30 })); } },
       );
       tools.push({ name: "irc_who", description: "Who's in this channel right now (ops, voiced, others) and the topic.",
-        parameters: p0({}), async execute() { const t = presence.topicOf(chan); return say(presence.describeHere(chan) + (t ? ` Topic: ${t}` : "")); } });
+        parameters: p0({}), async execute() { if (!hookedClient) presence.refresh(); const t = presence.topicOf(chan); return say(presence.describeHere(chan) + (t ? ` Topic: ${t}` : "")); } });
       tools.push({ name: "irc_joins", description: "Comings and goings in this channel: who joined, left, quit (with their quit message), was kicked or changed nick, newest last, and who's here now. " +
           "Give a nick for just theirs ('when did dave leave?', 'is sam still here?'). hours: how far back (default 6, up to 168). Only what happened since the bot started watching is known.",
         parameters: p0({ nick: { type: "string" }, hours: { type: "number" } }),
         async execute(_id, p) {
           const who = String(p?.nick ?? "").trim().replace(/^@/, "");
           if (who && optedOut(who)) return say(`${who} asked not to be logged.`);
+          if (!hookedClient) presence.refresh();
           const hours = Math.min(168, Math.max(1, Number(p?.hours) || (who ? 168 : 6)));
           const evs = presence.history(chan, { sinceMs: hours * 3_600_000, nick: who || undefined }).filter((e) => !optedOut(e.nick)).slice(-40);
           const when = (t) => new Date(t).toLocaleString("en-US", { timeZone: tz, weekday: "short", hour: "numeric", minute: "2-digit" });
