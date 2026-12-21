@@ -336,7 +336,7 @@ export default definePluginEntry({
     function maybeGreet(chan, who) {
       if (!botChannels().includes(low(chan))) return;
       greeter.joined(chan);
-      if (!on(chan, "greet")) return;
+      if (!(greeter.channelOn(chan) ?? on(chan, "greet", false))) return; // off unless switched on
       if (low(who) === low(nick) || (H.nick && low(who) === low(H.nick)) || gate.isIgnored(who) || optedOut(who) || /^Guest\d+$/i.test(who)) return;
       const d = greeter.decide({ chan, nick: who, lastLeftAt: presence.lastLeft(who, chan)?.t ?? null, lastSaidAt: chanlog?.lastSaidAt(who, chan) ?? null });
       log.info?.(`${ID}: ${who} joined ${chan}: ${d.greet ? `greeting them in ${GREET_DELAY / 1000}s` : `no greeting (${d.why})`}`);
@@ -359,7 +359,7 @@ export default definePluginEntry({
       greeter.greetedNow(chan, who);
       const note = greeter.pref(who)?.note;
       const text = `[greet] ${who} just joined ${chan}` +
-        (d.newcomer ? ", and you don't remember seeing them here in the last month. If you know them anyway, greet them like you do; if not, welcome them warmly and say you can tell them about the games."
+        (d.newcomer ? ", and you don't remember seeing them here in the last month. If you know them anyway, greet them like you do; if not, welcome them warmly."
           : ` after about ${awayWords(d.awayMs)} away. Welcome them back; if something's going on in the channel right now, you can tell them in a few words.`) +
         ` One short message under 200 characters, addressed to ${who} by nick, in your own voice and never the same way twice. Your usual rules about nicknames, endearments and sass hold;` +
         " nothing private, nothing about their health, and don't make up what they've been doing." +
@@ -1089,14 +1089,20 @@ export default definePluginEntry({
           const here = who ? (presence.isHere(chan, who) ? `${who} is in ${chan} right now.` : `${who} isn't in ${chan} right now.`) : presence.describeHere(chan);
           return say(`${lines.length ? `In the last ${hours} hours${who ? ` for ${who}` : ""}:\n${lines.join("\n")}` : `Nothing${who ? ` for ${who}` : ""} in the last ${hours} hours that I saw.`}\n${here}`);
         } });
-      tools.push({ name: "irc_greet", description: "Greetings when people join (you say hello in your own voice when someone comes back after a few hours or is new). " +
-          "action off / on: stop or start greeting the asker (owners and ops can do it for anyone with nick). note: how someone likes to be greeted (up to 150 characters; empty clears it), " +
-          "for the asker or, for owners and ops, anyone. status: someone's setting.",
-        parameters: p0({ action: { type: "string", enum: ["off", "on", "note", "status"] }, nick: { type: "string" }, note: { type: "string" } }, ["action"]),
+      tools.push({ name: "irc_greet", description: "Greetings when people join: you say hello in your own voice when someone comes back after a few hours or is new. They're off in a channel until an owner or op switches them on. " +
+          "action channel_on / channel_off: switch greetings on or off for this channel (owners and ops). off / on: stop or start greeting the asker (owners and ops can do it for anyone with nick). " +
+          "note: how someone likes to be greeted (up to 150 characters; empty clears it), for the asker or, for owners and ops, anyone. status: the channel's switch and someone's setting.",
+        parameters: p0({ action: { type: "string", enum: ["channel_on", "channel_off", "off", "on", "note", "status"] }, nick: { type: "string" }, note: { type: "string" } }, ["action"]),
         async execute(_id, p) {
+          const chanOn = greeter.channelOn(chan) ?? on(chan, "greet", false);
+          if (p?.action === "channel_on" || p?.action === "channel_off") {
+            if (!owner && !op) return say(`Only an owner or op can switch greetings ${p.action === "channel_on" ? "on" : "off"} in ${chan}.`);
+            greeter.setChannel(chan, p.action === "channel_on");
+            return say(p.action === "channel_on" ? `Done: greetings are on in ${chan}: people coming back after a few hours, or new, get a hello.` : `Done: greetings are off in ${chan}.`);
+          }
           const who = String(p?.nick ?? "").trim().replace(/^@/, "") || from;
           const self = low(who) === low(from);
-          if (p?.action === "status") { const g = greeter.pref(who); return say(g?.off ? `Greetings are off for ${who}.` : `Greetings are on for ${who}${g?.note ? `; they like: ${g.note}` : ""}.`); }
+          if (p?.action === "status") { const g = greeter.pref(who); return say(`Greetings are ${chanOn ? "on" : "off"} in ${chan}. ${g?.off ? `${who} turned theirs off.` : `${who}'s are on${g?.note ? `; they like: ${g.note}` : ""}.`}`); }
           if (!self && !owner && !op) return say(`Only ${who} (or an owner or op) can change ${who}'s greeting.`);
           if (p?.action === "off") { greeter.setOff(who, true, from); return say(`Done: no more greetings for ${who} when they join.`); }
           if (p?.action === "on") { greeter.setOff(who, false, from); return say(`Done: ${who} gets greeted again when they come back after a while.`); }

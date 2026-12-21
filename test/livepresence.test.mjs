@@ -63,6 +63,10 @@ ok(feedPresence(P, null, "Bot") === null && feedPresence(P, { command: "JOIN", p
   g2.setOff("amy", true, "amy");
   await new Promise((r) => setTimeout(r, 20));
   ok(g1.pref("amy")?.off === true, "greetings turned off in one copy are off in the other");
+  ok(g1.channelOn("#c") === null, "a channel's greetings aren't switched until someone does");
+  g2.setChannel("#c", true);
+  await new Promise((r) => setTimeout(r, 20));
+  ok(g1.channelOn("#C") === true, "switched on in one copy, on in the other");
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
