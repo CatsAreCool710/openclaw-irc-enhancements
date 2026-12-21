@@ -27,6 +27,8 @@ import { ChannelFeed, NOISE_PATTERNS } from "./lib/honchofeed.js";
 import { sendIrcOnce } from "./lib/ircsend.js";
 import { IrcClient } from "./lib/ircclient.js";
 import { Presence } from "./lib/presence.js";
+import { feedPresence } from "./lib/livepresence.js";
+import { Greeter, awayWords } from "./lib/greeter.js";
 import { SelfOps } from "./lib/selfops.js";
 import { Guard } from "./lib/guard.js";
 import { Quiet } from "./lib/quiet.js";
@@ -161,6 +163,7 @@ export default definePluginEntry({
     const helperChans = () => (H.channels?.length ? H.channels : ircConf().channels ?? []).map(String);
     const nsPass = (() => { try { return H.nickservPasswordFile ? fs.readFileSync(String(H.nickservPasswordFile).replace(/^~(?=[/]|$)/, os.homedir()), "utf8").trim() : undefined; } catch { return undefined; } })();
     const presence = new Presence({ file: path.join(dir, "presence.json") });
+    const greeter = new Greeter({ file: path.join(dir, "greet.json"), minAwayHours: cfg.greet?.minAwayHours, perPersonHours: cfg.greet?.perPersonHours });
     let client = null, idleTimer = null;
     // A plugin reload must not leave the previous helper connection running.
     try { globalThis[HELPER_CLIENT]?.stop?.("be right back"); } catch {}
@@ -302,10 +305,60 @@ export default definePluginEntry({
       try { globalThis[HOOK_OFF]?.(); } catch {}
       hookedClient = c;
       selfOps.reset();
-      globalThis[HOOK_OFF] = c.__onLine((line, me) => { selfOps.line(line, me); watchKick(line); });
+      presence.reset();
+      globalThis[HOOK_OFF] = c.__onLine((line, me) => { selfOps.line(line, me); watchKick(line); livePresence(line, me); });
       for (const ch of botChannels()) { try { c.__sendLine(`NAMES ${ch}`); } catch {} }
       log.info?.(`${ID}: following my own channel status`);
     };
+    // Joins, parts, quits and nick changes as the bot's own connection sees them: the presence
+    // record (irc_seen, irc_joins, irc_who, who may message the bot) and greetings for people who
+    // come back after a while, or are new, said by the bot in its own voice a little after they join.
+    const pendingGreets = new Map(); // "chan\0nick" -> timer
+    const greetKey = (chan, n) => `${low(chan)}\u0000${low(n)}`;
+    function livePresence(line, me) {
+      let ev;
+      try { ev = feedPresence(presence, line, me, { prefixes: selfOps.prefixes, modesOf: (c, n) => selfOps.memberModes(c, n) }); }
+      catch (e) { log.warn?.(`${ID}: presence from a line failed: ${e.message}`); return; }
+      if (!ev) return;
+      if (ev.kind === "join" && !ev.self) maybeGreet(ev.chan, ev.nick);
+      else if (ev.kind === "quit") { greeter.quit(ev.nick, ev.split); for (const k of pendingGreets.keys()) if (k.endsWith(`\u0000${low(ev.nick)}`)) { clearTimeout(pendingGreets.get(k)); pendingGreets.delete(k); } }
+      else if (ev.kind === "part" || ev.kind === "kick") { const k = greetKey(ev.chan, ev.nick); clearTimeout(pendingGreets.get(k)); pendingGreets.delete(k); }
+      else if (ev.kind === "nick") { greeter.rename(ev.old, ev.nick); gate.renameNick(ev.old, ev.nick); }
+    }
+    function maybeGreet(chan, who) {
+      if (!botChannels().includes(low(chan))) return;
+      greeter.joined(chan);
+      if (!on(chan, "greet")) return;
+      if (low(who) === low(nick) || (H.nick && low(who) === low(H.nick)) || gate.isIgnored(who) || optedOut(who) || /^Guest\d+$/i.test(who)) return;
+      const d = greeter.decide({ chan, nick: who, lastLeftAt: presence.lastLeft(who, chan)?.t ?? null, lastSaidAt: chanlog?.lastSaidAt(who, chan) ?? null });
+      log.info?.(`${ID}: ${who} joined ${chan}: ${d.greet ? `greeting them in ${GREET_DELAY / 1000}s` : `no greeting (${d.why})`}`);
+      if (!d.greet) return;
+      const k = greetKey(chan, who);
+      clearTimeout(pendingGreets.get(k));
+      const t = setTimeout(() => { pendingGreets.delete(k); sendGreet(chan, who, d, Date.now() - GREET_DELAY); }, GREET_DELAY);
+      t.unref?.();
+      pendingGreets.set(k, t);
+    }
+    const GREET_DELAY = Math.max(5, cfg.greet?.delaySeconds ?? 25) * 1000;
+    function sendGreet(chan, who, d, joinedAt) {
+      if (!presence.isHere(chan, who)) return log.info?.(`${ID}: ${who} left ${chan} before the greeting`);
+      if (quiet.blocks({ chan, isOwner: false, isOp: false })) return log.info?.(`${ID}: no greeting for ${who}: quiet in ${chan}`);
+      // they spoke and the bot already answered them: that was the hello
+      const said = chanlog?.lastSaidAt(who, chan) ?? 0, botSaid = chanlog?.lastSaidAt(nick, chan) ?? 0;
+      if (said >= joinedAt && botSaid >= said) return log.info?.(`${ID}: no greeting for ${who}: already talking`);
+      const voice = globalThis[Symbol.for("openclaw.chat-games.voice")];
+      if (typeof voice !== "function") return log.info?.(`${ID}: no greeting for ${who}: nothing to say it with (the games plugin's voice)`);
+      greeter.greetedNow(chan, who);
+      const note = greeter.pref(who)?.note;
+      const text = `[greet] ${who} just joined ${chan}` +
+        (d.newcomer ? ", and you don't remember seeing them here in the last month. If you know them anyway, greet them like you do; if not, welcome them warmly and say you can tell them about the games."
+          : ` after about ${awayWords(d.awayMs)} away. Welcome them back; if something's going on in the channel right now, you can tell them in a few words.`) +
+        ` One short message under 200 characters, addressed to ${who} by nick, in your own voice and never the same way twice. Your usual rules about nicknames, endearments and sass hold;` +
+        " nothing private, nothing about their health, and don't make up what they've been doing." +
+        (note ? ` They asked to be greeted like this: ${note}.` : "") + " Don't call any tools.";
+      Promise.resolve(voice(chan, text)).then((run) => log.info?.(`${ID}: greeting ${who} in ${chan}${run ? "" : " didn't start"}`))
+        .catch((e) => log.warn?.(`${ID}: greeting ${who} failed: ${e}`));
+    }
     const MARK_TIMER = Symbol.for("openclaw.irc-enhancements.botModeTimer");
     clearInterval(globalThis[MARK_TIMER]); // a reload replaces the previous watcher
     globalThis[MARK_TIMER] = null;
@@ -429,10 +482,11 @@ export default definePluginEntry({
     const absentSince = new Map();
     const welcomed = new Map();
     function wirePresence(cl) {
-      cl.on("names", (e) => presence.names(e.chan, e.list));
-      cl.on("topic", (e) => presence.topic(e));
-      cl.on("mode", (e) => presence.mode(e));
+      cl.on("names", (e) => { if (!hookedClient) ((e) => presence.names(e.chan, e.list))(e); });
+      cl.on("topic", (e) => { if (!hookedClient) ((e) => presence.topic(e))(e); });
+      cl.on("mode", (e) => { if (!hookedClient) ((e) => presence.mode(e))(e); });
       cl.on("join", (e) => {
+        if (hookedClient) return; // the bot's own connection keeps presence (and greets)
         presence.join(e);
         if (e.self || low(e.nick) === low(nick) || gate.isIgnored(e.nick)) return;
         const w = chanCfg(e.chan).welcome;
@@ -442,21 +496,20 @@ export default definePluginEntry({
           cl.say(e.chan, String(w === true ? `Welcome, {nick}!` : w).replace(/\{nick\}/g, e.nick));
         }
       });
-      cl.on("part", (e) => presence.part(e));
-      cl.on("quit", (e) => presence.quit(e));
+      cl.on("part", (e) => { if (!hookedClient) ((e) => presence.part(e))(e); });
+      cl.on("quit", (e) => { if (!hookedClient) ((e) => presence.quit(e))(e); });
       cl.on("nick", (e) => {
-        presence.nick(e);
-        gate.renameNick(e.old, e.new);
+        if (!hookedClient) { presence.nick(e); gate.renameNick(e.old, e.new); }
         if (peers && e.user && e.host && !optedOut(e.new)) try { peers.ensure([`${e.new}!${e.user}@${e.host}`]); } catch {}
       });
       cl.on("kick", (e) => {
-        presence.kick(e);
+        if (!hookedClient) presence.kick(e);
         if (low(e.nick) === low(nick)) {
           report(`${nick} was kicked from ${e.chan} by ${e.by}${e.reason ? ` (${e.reason})` : ""}.${cfg.kickRecovery?.rejoin ? " Reconnecting it." : ""}`);
           if (cfg.kickRecovery?.rejoin) setTimeout(restartIrc, 20_000);
         }
       });
-      cl.on("disconnected", () => presence.reset());
+      cl.on("disconnected", () => { if (!hookedClient) presence.reset(); });
       cl.on("error", (e) => log.warn?.(`${ID}: helper connection: ${e.message ?? e}`));
       cl.on("message", (e) => { if (e.private) privateCommand(e).catch((err) => log.warn?.(`${ID}: private command failed: ${err}`)); });
     }
@@ -483,8 +536,8 @@ export default definePluginEntry({
           }
         }
       });
-      every(60_000, () => { if (presence.dirty) { presence.dirty = false; presence.save(); } });
     }
+    every(60_000, () => { if (presence.dirty) { presence.dirty = false; presence.save(); } });
 
     // Private messages to the helper: privacy commands anyone can use without the bot.
     async function privateCommand(e) {
@@ -554,7 +607,7 @@ export default definePluginEntry({
       feed?.drop(honchoIds);
       const done = privacy.forgetEverywhere(who, [
         (n) => { const r = chanlog?.forgetNick(n); if (chanlog) linkvec?.prune(chanlog.linkKeys()); return r; }, (n) => reminders?.forgetNick(n), (n) => birthdays?.forgetNick(n), (n) => peers?.forgetNick(n),
-        (n) => zones?.forgetNick(n),
+        (n) => zones?.forgetNick(n), (n) => greeter.forgetNick(n),
       ]);
       if (honchoMem && honchoIds.length) {
         try {
@@ -1007,8 +1060,37 @@ export default definePluginEntry({
           parameters: p0({ days: { type: "number" }, nick: { type: "string" }, forget: { type: "boolean" } }),
           async execute(_id, p) { return p?.forget ? out(birthdays.forget({ nick: p?.nick, by: from, isAdmin: owner })) : out(p?.nick ? birthdays.get(p.nick) : birthdays.upcoming({ days: p?.days ?? 30 })); } },
       );
-      if (helperMode === "always") tools.push({ name: "irc_who", description: "Who's in this channel right now (ops, voiced, others) and the topic.",
+      tools.push({ name: "irc_who", description: "Who's in this channel right now (ops, voiced, others) and the topic.",
         parameters: p0({}), async execute() { const t = presence.topicOf(chan); return say(presence.describeHere(chan) + (t ? ` Topic: ${t}` : "")); } });
+      tools.push({ name: "irc_joins", description: "Comings and goings in this channel: who joined, left, quit (with their quit message), was kicked or changed nick, newest last, and who's here now. " +
+          "Give a nick for just theirs ('when did dave leave?', 'is sam still here?'). hours: how far back (default 6, up to 168). Only what happened since the bot started watching is known.",
+        parameters: p0({ nick: { type: "string" }, hours: { type: "number" } }),
+        async execute(_id, p) {
+          const who = String(p?.nick ?? "").trim().replace(/^@/, "");
+          if (who && optedOut(who)) return say(`${who} asked not to be logged.`);
+          const hours = Math.min(168, Math.max(1, Number(p?.hours) || (who ? 168 : 6)));
+          const evs = presence.history(chan, { sinceMs: hours * 3_600_000, nick: who || undefined }).filter((e) => !optedOut(e.nick)).slice(-40);
+          const when = (t) => new Date(t).toLocaleString("en-US", { timeZone: tz, weekday: "short", hour: "numeric", minute: "2-digit" });
+          const verb = (e) => e.kind === "joined" ? "joined" : e.kind === "left" ? `left${e.detail ? ` (${e.detail})` : ""}` : e.kind === "quit" ? `quit${e.detail ? ` (${e.detail})` : ""}`
+            : e.kind === "kicked" ? `was kicked ${e.detail}` : `changed nick to ${e.detail}`;
+          const lines = evs.map((e) => `${when(e.t)}: ${e.nick} ${verb(e)}`);
+          const here = who ? (presence.isHere(chan, who) ? `${who} is in ${chan} right now.` : `${who} isn't in ${chan} right now.`) : presence.describeHere(chan);
+          return say(`${lines.length ? `In the last ${hours} hours${who ? ` for ${who}` : ""}:\n${lines.join("\n")}` : `Nothing${who ? ` for ${who}` : ""} in the last ${hours} hours that I saw.`}\n${here}`);
+        } });
+      tools.push({ name: "irc_greet", description: "Greetings when people join (you say hello in your own voice when someone comes back after a few hours or is new). " +
+          "action off / on: stop or start greeting the asker (owners and ops can do it for anyone with nick). note: how someone likes to be greeted (up to 150 characters; empty clears it), " +
+          "for the asker or, for owners and ops, anyone. status: someone's setting.",
+        parameters: p0({ action: { type: "string", enum: ["off", "on", "note", "status"] }, nick: { type: "string" }, note: { type: "string" } }, ["action"]),
+        async execute(_id, p) {
+          const who = String(p?.nick ?? "").trim().replace(/^@/, "") || from;
+          const self = low(who) === low(from);
+          if (p?.action === "status") { const g = greeter.pref(who); return say(g?.off ? `Greetings are off for ${who}.` : `Greetings are on for ${who}${g?.note ? `; they like: ${g.note}` : ""}.`); }
+          if (!self && !owner && !op) return say(`Only ${who} (or an owner or op) can change ${who}'s greeting.`);
+          if (p?.action === "off") { greeter.setOff(who, true, from); return say(`Done: no more greetings for ${who} when they join.`); }
+          if (p?.action === "on") { greeter.setOff(who, false, from); return say(`Done: ${who} gets greeted again when they come back after a while.`); }
+          greeter.setNote(who, p?.note, from);
+          return say(p?.note ? `Saved: ${who} gets greeted like this: ${String(p.note).slice(0, 150)}.` : `Cleared how ${who} likes to be greeted.`);
+        } });
       if (chanlog) tools.push({ name: "irc_links", description: "Links people shared in the channel, with titles when known: 'what was that link dave posted', 'the youtube link about cats'. Filter by nick and days; search describes the link in plain words and is matched by meaning (best matches first), so 'braille display review' finds a page titled 'Focus 40 Blue hands-on'. Without search: newest first.",
         parameters: p0({ nick: { type: "string" }, search: { type: "string" }, days: { type: "number" }, all_channels: { type: "boolean" } }),
         async execute(_id, p) {
@@ -1065,7 +1147,7 @@ export default definePluginEntry({
         } });
       return tools;
     }, { names: ["irc_seen", "irc_search", "irc_about", "irc_catchup", "irc_tell", "irc_quote_add", "irc_quote", "irc_karma", "channel_stats", "irc_quote_delete",
-      "remind", "reminders", "long_replies", "birthday_set", "birthdays", "irc_who", "irc_quiet", "irc_privacy", "irc_guard", "irc_links", "person_time"] });
+      "remind", "reminders", "long_replies", "birthday_set", "birthdays", "irc_who", "irc_joins", "irc_greet", "irc_quiet", "irc_privacy", "irc_guard", "irc_links", "person_time"] });
 
     log.info?.(`${ID}: ready (nick ${nick || "unset"}, helper ${helperMode}${helperMode !== "off" ? ` as ${helperNick}` : ""}, ignoring ${gate.ignoreList().join(", ") || "nobody"})`);
   },

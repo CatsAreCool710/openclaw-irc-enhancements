@@ -22,6 +22,8 @@
       "birthday_set",
       "birthdays",
       "irc_who",
+      "irc_joins",
+      "irc_greet",
       "irc_quiet",
       "irc_privacy",
       "irc_guard",
@@ -329,6 +331,16 @@
           }
         }
       },
+      "greet": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Greetings when people join (said by the bot through the chat-games plugin's voice)",
+        "properties": {
+          "minAwayHours": { "type": "number", "description": "Greet only people away at least this long (default 4)" },
+          "perPersonHours": { "type": "number", "description": "At most one greeting per person in this many hours (default 12)" },
+          "delaySeconds": { "type": "number", "description": "Wait this long after the join (default 25)" }
+        }
+      },
       "features": {
         "type": "object",
         "additionalProperties": {
@@ -389,6 +401,10 @@
             },
             "birthdays": {
               "type": "boolean"
+            },
+            "greet": {
+              "type": "boolean",
+              "description": "Greet people who come back after a while, or are new, in the bot's own voice (default on)"
             },
             "longReplies": {
               "type": "boolean"
