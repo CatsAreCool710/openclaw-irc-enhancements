@@ -404,7 +404,7 @@
             },
             "greet": {
               "type": "boolean",
-              "description": "Greet people who come back after a while, or are new, in the bot's own voice (default off; owners and ops can also switch it with irc_greet)"
+              "description": "Greet people who come back after a while, or are new, in the bot's own voice (default on; only people who asked are greeted; owners and ops can switch a channel off with irc_greet)"
             },
             "longReplies": {
               "type": "boolean"
