@@ -15,7 +15,7 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { IrcFollowupGate, sanitizeReply, stripNameNudge } from "./lib/gate.js";
 import { ChannelLog, notReallyAround } from "./lib/chanlog.js";
-import { isMaintenanceNotice, isSilenceLeak, stripReasoningLeak } from "./lib/notices.js";
+import { isMaintenanceNotice, isSilenceLeak, stripReasoningLeak, stripToolMarkup } from "./lib/notices.js";
 import { Bursts } from "./lib/burst.js";
 import { LinkVectors } from "./lib/linkvec.js";
 import { Reminders } from "./lib/reminders.js";
@@ -836,6 +836,12 @@ export default definePluginEntry({
       // usual cleanup, duplicate check and splitting apply to the fixed text. OpenClaw gives every
       // plugin's message_sending hook the original text, so this keeps them from overriding each other.
       let text = leak.text;
+      { const tm = stripToolMarkup(text);
+        if (tm.stripped) {
+          log.warn?.(`${ID}: removed tool-call markup from a reply to ${event.to}: "${String(text).slice(0, 160)}"`);
+          if (!tm.text) return { cancel: true, cancelReason: "only tool-call markup" };
+          text = tm.text;
+        } }
       let fixed = false; // a game fixed the text: send it as it is, never split
       let whole = false; // a game says this line carries its text: keep it in one line
       let lines = false; // a story reply: several short lines, never "say more"
