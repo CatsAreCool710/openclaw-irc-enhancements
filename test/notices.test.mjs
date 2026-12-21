@@ -1,4 +1,4 @@
-import { isMaintenanceNotice, isSilenceLeak, stripReasoningLeak } from "../lib/notices.js";
+import { stripToolMarkup, isMaintenanceNotice, isSilenceLeak, stripReasoningLeak } from "../lib/notices.js";
 
 let fails = 0;
 const ok = (c, l) => { console.log(`  ${c ? "OK " : "BAD"} ${l}`); if (!c) fails++; };
@@ -42,5 +42,10 @@ console.log("reasoning written into the reply");
     "Match their energy? Sam never matches anyone's energy.", "The user manual says hold the power button."])
     ok(!stripReasoningLeak(t).leaked, `keeps: ${t}`);
 }
+// tool-call markup a model leaks into its reply
+ok(stripToolMarkup("Keep dreaming, sam.</arg_value>").text === "Keep dreaming, sam.", "stray closing tag removed");
+ok(stripToolMarkup("Sure. <tool_call>message<arg_key>to</arg_key><arg_value>#c</arg_value></tool_call>").text === "Sure.", "whole tool call removed");
+ok(stripToolMarkup("<tool_call>x</tool_call>").text === "", "nothing left");
+for (const t of ["I use <b>bold</b> sometimes", "a < b > c", "the parameter is fine"]) ok(!stripToolMarkup(t).stripped, `keeps: ${t}`);
 console.log(fails ? `${fails} FAILED` : "all notice tests passed");
 process.exit(fails ? 1 : 0);
