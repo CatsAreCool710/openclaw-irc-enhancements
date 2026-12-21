@@ -59,6 +59,8 @@ g.onSilence("alice");
 ok(send(g, "alice", "one more").pass, "NO_REPLY gives a slot back");
 send(g, "alice", "Echo: reset");
 ok(send(g, "alice", "after reset").pass, "naming the bot resets the count");
+ok(send(g, "zoe", "transcribe that one, Echo https://www.youtube.com/watch?v=abc").pass, "name just before a link at the end is addressing");
+ok(!send(g, "yan", "I told Echo about https://example.com/x yesterday").pass, "name mid-sentence still isn't");
 g = new IrcFollowupGate(cfg);
 send(g, "alice", "Echo: hey");
 ok(!send(g, "alice", "late", 121).pass, "window expires after 120s");
