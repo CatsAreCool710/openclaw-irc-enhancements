@@ -952,9 +952,9 @@ export default definePluginEntry({
             if (optedOut(p?.nick)) return say(`${p?.nick} asked not to be logged.`);
             return say(chanlog.about({ nick: p?.nick }).text);
           } },
-        { name: "irc_catchup", description: "What did I miss? Channel lines since the asker was last around (or the last N hours), to summarize by topic, naming who said what.",
-          parameters: p0({ hours: { type: "number" } }),
-          async execute(_id, p) { return say(chanlog.catchup({ nick: from, hours: p?.hours, chan }).text); } },
+        { name: "irc_catchup", description: "What did I miss? Channel lines since the asker was last around (or the last N hours), told as a trashy tabloid by default (style plain for a straight summary by topic).",
+          parameters: p0({ hours: { type: "number" }, style: { type: "string", enum: ["tabloid", "plain"] } }),
+          async execute(_id, p) { return say(chanlog.catchup({ nick: from, hours: p?.hours, chan, style: p?.style ?? cfg.catchupStyle ?? "tabloid" }).text); } },
         { name: "irc_tell", description: "Leave a message for someone; you'll be prompted to deliver it when they next speak.",
           parameters: p0({ to: { type: "string" }, message: { type: "string" } }, ["to", "message"]),
           async execute(_id, p) { return optedOut(p?.to) ? say(`${p?.to} opted out of being remembered, so I can't hold messages for them.`) : out(chanlog.addTell({ from, to: String(p?.to ?? ""), message: p?.message })); } },

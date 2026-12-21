@@ -180,6 +180,19 @@ console.log("tells wait until someone is really around");
   for (const x of deliver) ok(!notReallyAround(x), `delivers: ${JSON.stringify(x)}`);
 }
 
+console.log("catchup as a tabloid");
+{
+  const d3 = fs.mkdtempSync(path.join(os.tmpdir(), "chanlog-tab-"));
+  let t3 = Date.UTC(2026, 10, 20, 20, 0, 0);
+  const T = new ChannelLog({ dir: d3, logDays: 30, timeZone: "America/Anchorage", now: () => t3 });
+  const s3 = (nick, text) => { t3 += 60_000; T.add({ chan: "#c", nick, text }); };
+  s3("amy", "well shit, the fucking printer is on fire lol"); s3("bob", "haha no way"); s3("amy", "damn it, it really is"); s3("cy", "lmao");
+  const tab = T.catchup({ nick: "dee", hours: 2, chan: "#c" }).text;
+  ok(/trashy tabloid/.test(tab) && /BY THE NUMBERS: 4 lines \(most: amy 2, bob 1, cy 1\), 3 swears, 3 laughs/.test(tab) && /must be real/.test(tab), tab.slice(0, 200));
+  const plain = T.catchup({ nick: "dee", hours: 2, chan: "#c", style: "plain" }).text;
+  ok(!/tabloid/.test(plain) && /Summarize the conversations briefly/.test(plain), "plain on request");
+  fs.rmSync(d3, { recursive: true });
+}
 fs.rmSync(dir, { recursive: true });
 console.log(fails ? `${fails} FAILED` : "all chanlog tests passed");
 process.exit(fails ? 1 : 0);
