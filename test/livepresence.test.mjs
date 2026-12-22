@@ -97,7 +97,8 @@ ok(!G.pref("bob") && /haven't asked/.test(decide({ nick: "bob" }).why), "off aga
 G.setNote("bob", "like a pirate", "bob");
 ok(G.pref("bob")?.note === "like a pirate" && G.pref("bob")?.on, "a note on how they like it turns it on");
 G.rename("bob", "bobby");
-ok(G.pref("bobby")?.note === "like a pirate" && !G.pref("bob"), "the note follows a nick change");
+ok(G.pref("bobby")?.note === "like a pirate", "the note follows a nick change");
+ok(G.pref("bob")?.note === "like a pirate", "and is still there when they come back under their usual nick");
 ok(G.forgetNick("bobby") && !G.pref("bobby"), "forget me clears it");
 now += 24 * H;
 for (const x of ["a1", "a2", "a3", "a4"]) decide({ nick: x });

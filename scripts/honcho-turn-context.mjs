@@ -13,11 +13,31 @@
 const STORE = Symbol.for("openclaw.local.honchoTurnContext");
 const MAX_SESSIONS = 200;
 const NOTE = "Background from your memory (Honcho), not part of their message; use it naturally when relevant, and never quote or expose it.";
-const MAX_OBS = 20; // newest observations only
-const MAX_CHARS = 3000; // the whole block: memory must never bury what they said
+const MAX_OBS = 14; // observations at most
+const MAX_CHARS = 2000; // the whole block: memory must never bury what they said
 
 const lines = (s) => String(s ?? "").split("\n").map((l) => l.trim()).filter((l) => l && !/^#+\s/.test(l));
 const nameOf = (peerId) => String(peerId ?? "them").replace(/^irc-/, "");
+
+// What someone just said, without the notes other plugins wrap round it. Empty for the bot's own
+// turns ("[fishing] ...") and for lines too short to look anything up by.
+export function lineOf(prompt) {
+  const t = String(prompt ?? "").replace(/\[Memory:[\s\S]*?\[\/Memory\]/g, " ").trim();
+  if (/^\[[a-z][^\]]{0,30}\]/i.test(t)) return "";
+  const one = t.split("\n").map((l) => l.trim()).filter((l) => l && !/^[\[{<`"]/.test(l))[0] ?? "";
+  return (one.match(/\p{L}{3,}/gu) ?? []).length >= 3 ? one.slice(0, 300) : "";
+}
+// Memories about what they're talking about, not just the newest ones. The search needs an
+// embedding, which is slow the first time after a quiet spell: past waitMs the plain recall is used.
+export async function recallFor(prompt, fetch, { waitMs = 700 } = {}) {
+  const q = lineOf(prompt);
+  if (!q) return fetch({});
+  let timer;
+  const late = new Promise((r) => { timer = setTimeout(() => r(null), waitMs); });
+  const found = await Promise.race([fetch({ representationOptions: { searchQuery: q, searchTopK: 8, maxConclusions: 14 } }).catch(() => null), late]);
+  clearTimeout(timer);
+  return found ?? fetch({});
+}
 
 export function turnContext({ sessionKey, sessionId, historyLength, peerId, context, formatted, store } = {}) {
   try {

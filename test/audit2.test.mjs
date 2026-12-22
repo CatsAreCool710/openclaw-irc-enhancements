@@ -65,5 +65,18 @@ P.join({ chan: "#c", nick: "plain" }); P.nick({ old: "plain", new: "secret" });
 ok(!JSON.stringify(P.history("#c", { sinceMs: 1e9 })).includes("secret"), "a change to an opted-out nick isn't recorded");
 const M = new PeerSync({ file: f("peers.json") }); 
 ok(typeof M.desired("sam!u@h") === "string", "peer ids work without a map passed in");
+// ---- third audit: messages for people, and quotes ----
+{
+  const L = new ChannelLog({ dir: fs.mkdtempSync(path.join(os.tmpdir(), "aud3-")) });
+  L.addTell({ from: "dave", to: "amy", message: "the cake is ready" });
+  const p1 = L.peekTells("amy");
+  ok(p1.length === 1 && L.peekTells("amy").length === 1, "a waiting message is still there after it's only been looked at");
+  L.dropTells(p1);
+  ok(!L.hasTells("amy"), "and gone once it's been passed on");
+  L.add({ chan: "#staff", nick: "amy", text: "the secret meeting is at noon" });
+  ok(!L.addQuote({ nick: "amy", words: "secret meeting", addedBy: "dave", chan: "#pond" }).ok, "a line from another channel can't be quoted here");
+  ok(L.addQuote({ nick: "amy", words: "secret meeting", addedBy: "dave", chan: "#staff" }).ok, "it can in its own channel");
+  ok(!L.quote({ query: "secret", chan: "#pond" }).ok && L.quote({ query: "secret", chan: "#staff" }).ok, "and the quote stays there");
+}
 console.log(fails ? `${fails} FAILED` : "all second-audit tests passed");
 process.exit(fails ? 1 : 0);

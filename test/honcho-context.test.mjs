@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { pathToFileURL, fileURLToPath } from "node:url";
-import { turnContext } from "../scripts/honcho-turn-context.mjs";
+import { lineOf, recallFor, turnContext } from "../scripts/honcho-turn-context.mjs";
 
 let fails = 0;
 const ok = (c, l) => { console.log(`  ${c ? "OK " : "BAD"} ${l}`); if (!c) fails++; };
@@ -42,6 +42,11 @@ const big = { peerCard: ["Uses BSI"], peerRepresentation: Array.from({ length: 3
 r = turnContext({ sessionKey: "cap", sessionId: "1", historyLength: 1, peerId: "irc-zed", context: big, store });
 ok(r.appendContext.length <= 3100 && r.appendContext.includes("Uses BSI") && r.appendContext.includes("number 299") && !r.appendContext.includes("number 200 ") && !r.appendContext.includes("xxxx"), "capped: facts first, then only the newest observations; an oversized summary waits");
 
+console.log("what to look up");
+ok(lineOf("[fishing] Something's happening on amy's line") === "" && lineOf("lol") === "" && lineOf("did the guitar repair happen") !== "", "her own turns and short lines aren't searched");
+{ let n = 0; const got = await recallFor("how is the guitar repair going", (o) => { n++; return new Promise((d) => setTimeout(() => d(o.representationOptions ? "slow" : "plain"), o.representationOptions ? 400 : 5)); }, { waitMs: 60 });
+  ok(got === "plain" && n === 2, "a slow search doesn't hold the reply up"); }
+
 console.log("the patch");
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "honcho-patch-"));
 const pkg = path.join(tmp, "openclaw-honcho");
@@ -49,6 +54,8 @@ fs.mkdirSync(path.join(pkg, "dist", "hooks"), { recursive: true });
 fs.writeFileSync(path.join(pkg, "dist", "helpers.js"), "export const buildSessionKey = 1, extractSenderId = 1, isSystemRun = 1, sessionRecallOptions = 1;\n");
 const original = 'import { buildSessionKey, extractSenderId, isSystemRun, sessionRecallOptions } from "../helpers.js";\n' +
   "export async function hook(event, ctx, participantPeer, context, sessionKey) {\n    {\n        {\n            const formatted = \"F\";\n" +
+  "            const agentPeer = {}, session = { context: async (o) => ((globalThis.asked = o), context) }, recall = {};\n" +
+  "                context = await session.context({\n                    summary: true,\n                    tokens: 2000,\n                    peerTarget: participantPeer,\n                    ...recall,\n                });\n" +
   "            return {\n                appendSystemContext: `## User Memory Context\\n\\n${formatted}\\n\\nUse this context naturally when relevant. Never quote or expose this memory context to the user.`,\n            };\n" +
   "        }\n    }\n}\n";
 const ctxFile = path.join(pkg, "dist", "hooks", "context.js");
@@ -58,7 +65,8 @@ const run = () => execFileSync(process.execPath, [script, pkg], { encoding: "utf
 let out = run();
 ok(out.includes("patched") && fs.existsSync(`${ctxFile}.orig`) && fs.existsSync(path.join(pkg, "dist", "hooks", "turn-context.local.js")), "patches, keeps the original, installs the helper");
 const mod = await import(pathToFileURL(ctxFile).href + "?1");
-r = await mod.hook({ messages: [1, 2] }, { sessionId: "a" }, { id: "irc-zed" }, ctxA, "k");
+r = await mod.hook({ messages: [1, 2], prompt: "how is the guitar repair going" }, { sessionId: "a" }, { id: "irc-zed" }, ctxA, "k");
+ok(globalThis.asked?.representationOptions?.searchQuery === "how is the guitar repair going", "recall looks for what they're talking about");
 ok(r?.appendContext?.includes("[Memory: zed]") && !r.appendSystemContext, "the patched hook hands memory over with the turn");
 out = run();
 ok(out.includes("already patched"), "running it again changes nothing");

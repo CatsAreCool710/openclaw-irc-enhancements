@@ -28,7 +28,7 @@ const reply = (g, text) => g.onReply({ chan: "#c", text, now: (t += 1000) });
 console.log("mention rule (nick at the start or end of a line only)");
 for (const [line, want] of [
   ["Echo: hi", true], ["echo, sup", true], ["hi Echo", true], ["thanks echo!", true],
-  ["I like Echo's jokes", false], ["hey Echo, how are you?", false], ["Echo2: hi", false], ["what is echoish", false],
+  ["I like Echo's jokes", false], ["hey Echo, how are you?", true], ["ok Echo tell me a joke", true], ["ok Echo is down again", false], ["lol Echo again", false], ["Echo2: hi", false], ["what is echoish", false],
 ]) ok(send(new IrcFollowupGate(cfg), "bob", line).pass === want, `${JSON.stringify(line)} -> ${want ? "bot" : "not bot"}`);
 
 console.log("ignore list");

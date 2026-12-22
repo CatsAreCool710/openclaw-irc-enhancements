@@ -13,7 +13,7 @@ import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 
-const MARK = "/*openclaw-honcho-context-patch v1*/";
+const MARK = "/*openclaw-honcho-context-patch v2*/";
 const ANY_MARK = "openclaw-honcho-context-patch";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const logFile = path.join(os.homedir(), ".openclaw", "local-patches", "apply.log");
@@ -40,11 +40,34 @@ if (!file || !fs.existsSync(file)) { log("openclaw-honcho not found; nothing don
 const helperSrc = path.join(here, "honcho-turn-context.mjs");
 const helperDst = path.join(path.dirname(file), "turn-context.local.js");
 
+// The bot doesn't need a memory of itself: with observeMe on, Honcho studied its own game lines too
+// (a third of everything it had learned). Its own file, so a miss here doesn't stop the rest.
+try {
+  const cap = path.join(path.dirname(file), "capture.js");
+  const c = fs.readFileSync(cap, "utf8"), from = "[agentPeer.id, { observeMe: true, observeOthers: true }],";
+  if (c.includes("/*openclaw-honcho-self*/")) log("capture.js already patched");
+  else if (c.split(from).length !== 2) log("anchor not found once in capture.js (openclaw-honcho changed?); nothing written there");
+  else {
+    if (!fs.existsSync(`${cap}.orig`)) fs.copyFileSync(cap, `${cap}.orig`);
+    fs.writeFileSync(`${cap}.tmp`, c.replace(from, "[agentPeer.id, { observeMe: false, observeOthers: true }], /*openclaw-honcho-self*/"));
+    fs.renameSync(`${cap}.tmp`, cap);
+    log("patched capture.js: the bot itself isn't studied");
+  }
+} catch (e) { log(`capture.js: ${e.message}`); }
+
 const edits = [
+  {
+    find: "                context = await session.context({\n                    summary: true,\n                    tokens: 2000,\n                    peerTarget: participantPeer,",
+    put: "                context = await __recallFor(event.prompt, (extra) => session.context({\n                    summary: true,\n                    tokens: 2000,\n                    ...extra,\n                    peerTarget: participantPeer,",
+  },
+  {
+    find: "                    ...recall,\n                });",
+    put: "                    ...recall,\n                }));",
+  },
   {
     find: 'import { buildSessionKey, extractSenderId, isSystemRun, sessionRecallOptions } from "../helpers.js";\n',
     put: 'import { buildSessionKey, extractSenderId, isSystemRun, sessionRecallOptions } from "../helpers.js";\n' +
-      `import { turnContext as __turnContext } from "./turn-context.local.js"; ${MARK}\n`,
+      `import { turnContext as __turnContext, recallFor as __recallFor } from "./turn-context.local.js"; ${MARK}\n`,
   },
   {
     find: "            return {\n                appendSystemContext: `## User Memory Context\\n\\n${formatted}\\n\\nUse this context naturally when relevant. Never quote or expose this memory context to the user.`,\n            };\n",

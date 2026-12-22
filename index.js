@@ -412,7 +412,9 @@ export default definePluginEntry({
     globalThis[MARK_TIMER].unref?.();
     const botChannels = () => (ircConf().channels ?? []).map(low);
     // can the bot itself deliver all of these? (channels must be ones it sits in)
-    const botCanSend = (messages) => sendAsBot && liveBot() && messages.every((m) => !/^[#&]/.test(m.to) || botChannels().includes(low(m.to)));
+    // (and is in right now: after a kick, a line to the channel would go nowhere and still count as sent)
+    const botIsIn = (chan) => !hookedClient || presence.isHere(chan, String(hookedClient.nick ?? hookedClient.currentNick ?? hookedClient.getNick?.() ?? nick));
+    const botCanSend = (messages) => sendAsBot && liveBot() && messages.every((m) => !/^[#&]/.test(m.to) || (botChannels().includes(low(m.to)) && botIsIn(m.to)));
     // a gentle pace on the shared connection: 4 lines at once, then one every 700ms
     const botQueue = [];
     let botTokens = 4, botTimer = null;
@@ -521,6 +523,16 @@ export default definePluginEntry({
     // the IRC plugin's dm-guests patch asks: may this nick message me privately? Yes when they're in
     // one of my channels right now and not ignored (config dmGuests: false turns it off)
     globalThis[Symbol.for("openclaw.irc-enhancements.dmGuest")] = (n) => cfg.dmGuests !== false && Boolean(n) && !gate.isIgnored(n) && !guard?.isBlocked?.(n) && botChannels().some((ch) => presence.isHere(ch, n));
+    // a local OpenClaw patch that didn't take (an update moved what it changes) only shows in a log
+    // nobody reads: said once at startup, in the log and to reportTo
+    setTimeout(() => {
+      try {
+        const f = path.join(os.homedir(), ".openclaw", "local-patches", "apply.log");
+        const bad = fs.readFileSync(f, "utf8").split("\n").slice(-60).filter((l) => Date.now() - Date.parse(l.slice(0, 24)) < 4 * 60_000 &&
+          /not touched|nothing written|nothing done|anchor .*(?:missing|not )|not found/i.test(l)).map((l) => l.slice(25));
+        if (bad.length) { log.warn?.(`${ID}: ${bad.length} local patches didn't apply: ${bad.join(" | ").slice(0, 600)}`); report(`${bad.length} of my OpenClaw patches didn't apply at this start: ${[...new Set(bad.map((l) => l.split(":")[0]))].join(", ")}. Details are in apply.log.`); }
+      } catch { /* no log, no patches */ }
+    }, 90_000).unref?.();
     const report = (text) => { if ((cfg.reportTo ?? []).length && helperMode !== "off") helperSend(cfg.reportTo.map((to) => ({ to, text }))).catch(() => {}); };
 
     // Presence (needs the helper in the channel: mode "always", or while lingering).
@@ -601,7 +613,12 @@ export default definePluginEntry({
 
     // ---------- reminders, birthdays, reports (through the helper) ----------
     const reminders = helperMode === "off" ? null : new Reminders({ file: path.join(dir, "reminders.json"), channel: H.defaultChannel || "", timeZone: tz, botNick: sendAsBot ? "I" : helperNick,
-      send: helperSend, maxPerPerson: H.maxRemindersPerPerson ?? 3, maxDays: H.maxReminderDays ?? 7 });
+      // a private one waits (and is tried again) while the person isn't around to get it
+      send: (list) => {
+        const gone = hookedClient && list.find((m) => !/^[#&]/.test(m.to) && !botChannels().some((c) => presence.isHere(c, m.to)));
+        if (gone) throw new Error(`${gone.to} isn't here right now`);
+        return helperSend(list);
+      }, maxPerPerson: H.maxRemindersPerPerson ?? 3, maxDays: H.maxReminderDays ?? 7 });
     const birthdays = helperMode === "off" ? null : new Birthdays({ file: path.join(dir, "birthdays.json"), defaultZone: tz, defaultChan: H.defaultChannel || "", hour: H.birthdayHour ?? 9, zoneFor: zoneOf });
     // the games plugin's birthday command uses these (people set their own; their saved time zone)
     if (birthdays) globalThis[Symbol.for("openclaw.irc-enhancements.birthdays")] = {
@@ -690,6 +707,7 @@ export default definePluginEntry({
 
     // other plugins can ask whether a channel is in quiet mode before starting something of their own
     globalThis[Symbol.for("openclaw.irc-enhancements.quiet")] = (chan) => Boolean(quiet.blocks({ chan }));
+    const passingOn = new Map(); // chan -> { runId, at, list }: messages for someone, in a prompt but not out yet
     const privateCmds = new Map(); // nick -> times of their private `commands
     api.on("before_dispatch", async (event, ctx) => {
       if ((event.channel ?? ctx?.channelId) !== CHANNEL) return;
@@ -699,8 +717,8 @@ export default definePluginEntry({
         // a private `command for another plugin (a secret throw, a hidden prank): answered straight away
         const said = String(event.content ?? event.body ?? "");
         if (!who || gate.isIgnored(who)) return;
-        if (isSlash(said)) return;
         const isOwner = isOwnerMask(senderId);
+        if (isSlash(said) && isOwner) return; // (anyone else's counts toward the flood limits below)
         if (/^\s*[`!]privacy[.!?]*\s*$/i.test(said) && privacy) return { handled: true, text: POLICY(cfg.log?.days ?? 30, feed ? "I also use Honcho memory, which learns facts about people from what they say in the channel; forgetting someone deletes those too. " : "") };
         let r = null;
         if (/^\s*`[a-z]/i.test(said)) {
@@ -804,7 +822,8 @@ export default definePluginEntry({
       // passed anyway, so "happy" during a word game is a guess, not small talk.
       // (in quiet mode nothing gets played: the move would count without anyone hearing about it)
       const hushed = !isCommand && quiet.blocks({ chan, isOwner: owner, isOp: presence.isOp(chan, who) });
-      const pass = !ignored && !isCommand && !hushed ? await passThrough({ chan, nick: who, senderId, text, botNick: nick }) : null;
+      // (a hush is a hush, and "Name: /new" is still a command: nothing else gets to let those through)
+      const pass = !ignored && !isCommand && !hushed && !d.hush && d.reason !== "slash command from non-owner" ? await passThrough({ chan, nick: who, senderId, text, botNick: nick }) : null;
       if (!d.pass) {
         if (!pass) {
           if (d.logged || !ignored) log.info?.(`${ID}: skip ${who}: ${d.reason}: ${logged(who, text.slice(0, 160))}`); // every dropped line except from ignored nicks
@@ -899,7 +918,9 @@ export default definePluginEntry({
       if (missed.length) parts.push("Recent channel lines you were not tagged in (background only, don't answer them directly):\n" + missed.map((m) => `<${m.nick}> ${m.text}`).join("\n"));
       for (const n of new Set(items.map((i) => i.note).filter(Boolean))) parts.push(n);
       const waiting = deliveries.get(low(chan)) ?? new Set();
-      const dl = items.filter((i) => waiting.delete(low(i.nick)) && !optedOut(i.nick)).map((i) => ({ nick: i.nick, tells: chanlog?.takeTells(i.nick) ?? [] })).filter((d) => d.tells.length);
+      const dl = items.filter((i) => waiting.delete(low(i.nick)) && !optedOut(i.nick)).map((i) => ({ nick: i.nick, tells: chanlog?.peekTells(i.nick) ?? [] })).filter((d) => d.tells.length);
+      // kept until a reply really goes out (message_sending below): a failed or silent turn loses nothing
+      if (dl.length) passingOn.set(low(chan), { runId: ctx?.runId ?? null, at: Date.now(), list: dl.flatMap((d) => d.tells) });
       for (const dv of dl) parts.push(`[messages for ${dv.nick}] Pass these on to ${dv.nick} now, in your own voice, saying who each is from:\n` + dv.tells.map((x) => `- from ${x.from} (${x.when}): ${x.msg}`).join("\n"));
       const fu = items.filter((i) => i.followup);
       if (fu.length) {
@@ -938,6 +959,13 @@ export default definePluginEntry({
     });
 
     const recentSends = new Map();
+    // the messages in a turn's prompt are done with once that turn's reply goes out
+    function passedOn(chan, runId) {
+      const w = passingOn.get(low(chan));
+      if (!w || (w.runId && runId && w.runId !== runId)) return;
+      passingOn.delete(low(chan));
+      if (Date.now() - w.at < 5 * 60_000) chanlog?.dropTells(w.list);
+    }
     api.on("message_sending", (event, ctx) => {
       if (ctx?.channelId !== CHANNEL) return;
       const chan = chanOf(event.to);
@@ -953,7 +981,8 @@ export default definePluginEntry({
         return { cancel: true, cancelReason: "NO_REPLY with extra text" };
       }
       // OpenClaw's compaction/context notices are for the owner, not the channel: log, don't send
-      if (cfg.dropMaintenanceNotices !== false && isMaintenanceNotice(event.content)) {
+      if (cfg.dropMaintenanceNotices !== false && isMaintenanceNotice(event.content) &&
+          (chan || !/New session started|Agent was aborted/.test(event.content))) { // (in private it's the answer to a command)
         log.warn?.(`${ID}: kept an OpenClaw maintenance notice out of ${event.to}: "${String(event.content).slice(0, 160)}"`);
         return { cancel: true, cancelReason: "OpenClaw maintenance notice" };
       }
@@ -1014,6 +1043,7 @@ export default definePluginEntry({
         if (recentSends.has(k)) { log.info?.(`${ID}: dropped duplicate send to ${event.to}`); return { cancel: true, cancelReason: "duplicate of a reply sent seconds ago" }; }
         recentSends.set(k, now);
       }
+      if (chan && String(clean ?? "").trim()) passedOn(chan, ctx?.runId);
       // someone who'd rather not say "more" gets a long answer as several short lines instead
       const askerNow = chan ? lastAsker.get(low(chan)) : "";
       if (!lines && !fixed && !whole && askerNow && replyStyle(askerNow) === "lines") lines = true;
@@ -1106,10 +1136,10 @@ export default definePluginEntry({
           async execute(_id, p) { return optedOut(p?.to) ? say(`${p?.to} opted out of being remembered, so I can't hold messages for them.`) : out(chanlog.addTell({ from, to: String(p?.to ?? ""), message: p?.message })); } },
         { name: "irc_quote_add", description: "Add a line someone really said to the quote book (their nick and a few words).",
           parameters: p0({ nick: { type: "string" }, words: { type: "string" } }, ["nick", "words"]),
-          async execute(_id, p) { return out(chanlog.addQuote({ nick: String(p?.nick ?? ""), words: p?.words, addedBy: from })); } },
+          async execute(_id, p) { return out(chanlog.addQuote({ nick: String(p?.nick ?? ""), words: p?.words, addedBy: from, chan: scope() })); } },
         { name: "irc_quote", description: "A quote: random, by nick, by words, or by number.",
           parameters: p0({ nick: { type: "string" }, query: { type: "string" }, id: { type: "number" } }),
-          async execute(_id, p) { return out(chanlog.quote({ nick: p?.nick, query: p?.query, id: p?.id })); } },
+          async execute(_id, p) { return out(chanlog.quote({ nick: p?.nick, query: p?.query, id: p?.id, chan: scope() })); } },
         { name: "irc_karma", description: "Karma (nick++ / nick--): a nick, or the top 5.",
           parameters: p0({ nick: { type: "string" } }),
           async execute(_id, p) { return say(chanlog.karmaOf(p?.nick)); } },
