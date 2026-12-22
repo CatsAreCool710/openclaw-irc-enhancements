@@ -520,6 +520,15 @@ export default definePluginEntry({
     };
     // other plugins can ask whether someone opted out of being logged (the swear jar leaves them out)
     globalThis[Symbol.for("openclaw.irc-enhancements.optedOut")] = (n) => optedOut(n);
+    // and whether someone's in a channel right now, or has ever talked there (a hug can wait for them)
+    globalThis[Symbol.for("openclaw.irc-enhancements.people")] = {
+      here: (chan, n) => presence.isHere(chan, n),
+      seen: (chan, n) => Boolean(chanlog?.lastSaidAt(n, chan)),
+    };
+    // greetings on join, for a command of its own: each person's own switch and note
+    globalThis[Symbol.for("openclaw.irc-enhancements.greeter")] = {
+      on: (n, yes) => greeter.setOn(n, yes, n), note: (n, note) => greeter.setNote(n, note, n), pref: (n) => greeter.pref(n), channelOn: (chan) => greeter.channelOn(chan) ?? true,
+    };
     // the IRC plugin's dm-guests patch asks: may this nick message me privately? Yes when they're in
     // one of my channels right now and not ignored (config dmGuests: false turns it off)
     globalThis[Symbol.for("openclaw.irc-enhancements.dmGuest")] = (n) => {
