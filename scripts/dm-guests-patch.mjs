@@ -29,16 +29,23 @@ const log = (msg) => {
 const files = fs.existsSync(dir) ? fs.readdirSync(dir).filter((f) => /\.mjs$/.test(f)) : [];
 const find = (needle) => files.find((f) => fs.readFileSync(path.join(dir, f), "utf8").includes(needle));
 
+// both edits or neither: letting people in without limiting their tools would be worse than nothing
+let failed = false;
+const ready = [];
 function patch(name, edits) {
-  if (!name) return log(`IRC plugin file not found in ${dir}; nothing done`);
+  if (!name) { failed = true; return log(`IRC plugin file not found in ${dir}; nothing done`); }
   const file = path.join(dir, name);
   let s = fs.readFileSync(file, "utf8");
   if (s.includes(MARK)) return log(`${name} already patched`);
   for (const e of edits) {
     const n = s.split(e.find).length - 1;
+    if (n !== 1) failed = true;
     if (n !== 1) return log(`${name}: anchor found ${n} times (OpenClaw changed?); nothing written: ${JSON.stringify(e.find.slice(0, 70))}`);
     s = s.replace(e.find, () => e.put);
   }
+  ready.push(() => write(name, file, s));
+}
+function write(name, file, s) {
   fs.copyFileSync(file, `${file}.pre-dm-guests`);
   fs.writeFileSync(`${file}.tmp`, s);
   fs.renameSync(`${file}.tmp`, file);
@@ -76,3 +83,6 @@ patch(find("\tsecurity: {\n\t\tresolveDmPolicy: resolveIrcDmPolicy,\n\t\tcollect
       "\t\t}\n\t},",
   },
 ]);
+
+if (failed && ready.length) log("one of the two edits doesn't fit this OpenClaw, so neither was written");
+else for (const w of ready) w();

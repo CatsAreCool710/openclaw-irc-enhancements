@@ -35,7 +35,8 @@ import { Quiet } from "./lib/quiet.js";
 import { Privacy, POLICY } from "./lib/privacy.js";
 import { PersonZones, localTime, validZone, offsetMinutes } from "./lib/zones.js";
 import { MoreBuffer } from "./lib/more.js";
-import { splitChatty, splitGameLine, splitStory, typingDelayMs } from "./lib/split.js";
+import { liveApi } from "./lib/live.js";
+import { lineParts, splitChatty, splitGameLine, splitStory, typingDelayMs } from "./lib/split.js";
 import { slapNote, SlapLimit, SLAP_RE } from "./lib/slap.js";
 import { chanFor, privateWith, isOwner as ownerOf, IRC_FOLLOWUP_PASS as PASS, HELPER_SEND } from "./lib/util.js";
 
@@ -70,7 +71,8 @@ export default definePluginEntry({
   id: ID,
   name: "IRC Enhancements",
   description: "IRC conversation gate, channel log, helper nick (reminders, presence, reports), flood and loop protection, quiet modes, privacy and per-channel instructions.",
-  register(api) {
+  register(realApi) {
+    const api = liveApi(realApi, ID); // OpenClaw may load this twice: the newest copy answers for both
     const log = api.logger ?? console;
     const cfg = { ...(api.pluginConfig ?? {}) };
     const ircConf = () => api.runtime?.config?.current?.()?.channels?.irc ?? {};
@@ -135,6 +137,15 @@ export default definePluginEntry({
     // How each person likes long answers: "more" (the first part, then say more) or "lines" (all of it
     // as several short lines, like a story reply). Their own choice (the long_replies tool) wins over
     // longReplies.linesFor, which wins over longReplies.style (default "lines").
+    const logged = (n, text) => (optedOut(n) ? "(not logged)" : JSON.stringify(text)); // what goes in the server's own log
+    const forgetStyle = (n) => {
+      const all = readStyles();
+      if (!(low(n) in all)) return null;
+      delete all[low(n)];
+      fs.writeFileSync(`${styleFile}.tmp`, JSON.stringify(all, null, 1), { mode: 0o600 });
+      fs.renameSync(`${styleFile}.tmp`, styleFile);
+      return "long-reply setting";
+    };
     const styleFile = path.join(dir, "replystyle.json");
     const readStyles = () => { try { return JSON.parse(fs.readFileSync(styleFile, "utf8")); } catch { return {}; } };
     const linesFor = new Set((cfg.longReplies?.linesFor ?? []).map((n) => String(n).toLowerCase()));
@@ -180,6 +191,7 @@ export default definePluginEntry({
     const helperChans = () => (H.channels?.length ? H.channels : ircConf().channels ?? []).map(String);
     const nsPass = (() => { try { return H.nickservPasswordFile ? fs.readFileSync(String(H.nickservPasswordFile).replace(/^~(?=[/]|$)/, os.homedir()), "utf8").trim() : undefined; } catch { return undefined; } })();
     const presence = new Presence({ file: path.join(dir, "presence.json") });
+    presence.optedOut = gate.optedOut = optedOut;
     const greeter = new Greeter({ file: path.join(dir, "greet.json"), minAwayHours: cfg.greet?.minAwayHours, perPersonHours: cfg.greet?.perPersonHours });
     let client = null, idleTimer = null;
     // A plugin reload must not leave the previous helper connection running.
@@ -355,7 +367,7 @@ export default definePluginEntry({
       }
       else if (ev.kind === "quit") { greeter.quit(ev.nick, ev.split); for (const k of pendingGreets.keys()) if (k.endsWith(`\u0000${low(ev.nick)}`)) { clearTimeout(pendingGreets.get(k)); pendingGreets.delete(k); } }
       else if (ev.kind === "part" || ev.kind === "kick") { const k = greetKey(ev.chan, ev.nick); clearTimeout(pendingGreets.get(k)); pendingGreets.delete(k); }
-      else if (ev.kind === "nick") { greeter.rename(ev.old, ev.nick); gate.renameNick(ev.old, ev.nick); }
+      else if (ev.kind === "nick") { greeter.rename(ev.old, ev.nick); gate.renameNick(ev.old, ev.nick); privacy?.rename(ev.old, ev.nick); }
     }
     function maybeGreet(chan, who) {
       if (!botChannels().includes(low(chan))) return;
@@ -421,7 +433,7 @@ export default definePluginEntry({
         const text = String(m.text ?? "").replace(/[\r\n\0]+/g, " ").trim();
         const to = String(m.to ?? "").replace(/[\s\0]+/g, "");
         if (!text || !to) continue;
-        for (let i = 0; i < text.length; i += 400) botQueue.push(`${m.notice ? "NOTICE" : "PRIVMSG"} ${to} :${text.slice(i, i + 400)}`);
+        for (const part of lineParts(text)) botQueue.push(`${m.notice ? "NOTICE" : "PRIVMSG"} ${to} :${part}`);
       }
       pumpBot();
     };
@@ -438,7 +450,7 @@ export default definePluginEntry({
         const text = plain(m.text).slice(0, 400);
         if (!text) continue;
         if (isChan && chanlog && on(m.to, "log")) chanlog.add({ chan: m.to, nick: nick || "bot", text });
-        if (!m.remember) continue;
+        if (!m.remember || !isChan) continue; // a private one is never noted in a channel's conversation
         const home = isChan ? m.to : (H.defaultChannel || (ircConf().channels ?? [])[0] || "");
         // learned from inbound lines; until one arrives (just after a restart), the usual group session name
         const sessionKey = sessionByChan.get(low(home)) || (home ? `agent:${cfg.agentId || "main"}:irc:group:${low(home)}` : "");
@@ -507,7 +519,7 @@ export default definePluginEntry({
     globalThis[Symbol.for("openclaw.irc-enhancements.optedOut")] = (n) => optedOut(n);
     // the IRC plugin's dm-guests patch asks: may this nick message me privately? Yes when they're in
     // one of my channels right now and not ignored (config dmGuests: false turns it off)
-    globalThis[Symbol.for("openclaw.irc-enhancements.dmGuest")] = (n) => cfg.dmGuests !== false && Boolean(n) && !gate.isIgnored(n) && botChannels().some((ch) => presence.isHere(ch, n));
+    globalThis[Symbol.for("openclaw.irc-enhancements.dmGuest")] = (n) => cfg.dmGuests !== false && Boolean(n) && !gate.isIgnored(n) && !guard?.isBlocked?.(n) && botChannels().some((ch) => presence.isHere(ch, n));
     const report = (text) => { if ((cfg.reportTo ?? []).length && helperMode !== "off") helperSend(cfg.reportTo.map((to) => ({ to, text }))).catch(() => {}); };
 
     // Presence (needs the helper in the channel: mode "always", or while lingering).
@@ -640,7 +652,7 @@ export default definePluginEntry({
       feed?.drop(honchoIds);
       const done = privacy.forgetEverywhere(who, [
         (n) => { const r = chanlog?.forgetNick(n); if (chanlog) linkvec?.prune(chanlog.linkKeys()); return r; }, (n) => reminders?.forgetNick(n), (n) => birthdays?.forgetNick(n), (n) => peers?.forgetNick(n),
-        (n) => zones?.forgetNick(n), (n) => greeter.forgetNick(n),
+        (n) => zones?.forgetNick(n), (n) => greeter.forgetNick(n), (n) => presence.forgetNick(n), (n) => forgetStyle(n),
       ]);
       if (honchoMem && honchoIds.length) {
         try {
@@ -674,10 +686,26 @@ export default definePluginEntry({
     // Lines from people with waiting messages always get through (so they can be delivered).
     (globalThis[PASS] ??= new Map()).set(`${ID}:tells`, ({ chan, nick: who }) => (deliveries.get(low(chan)) ?? []).some((d) => low(d.nick) === low(who)));
 
+    // other plugins can ask whether a channel is in quiet mode before starting something of their own
+    globalThis[Symbol.for("openclaw.irc-enhancements.quiet")] = (chan) => Boolean(quiet.blocks({ chan }));
     api.on("before_dispatch", async (event, ctx) => {
-      if ((event.channel ?? ctx?.channelId) !== CHANNEL || !event.isGroup) return;
+      if ((event.channel ?? ctx?.channelId) !== CHANNEL) return;
       const senderId = event.senderId ?? ctx?.senderId ?? "";
       const who = nickOf(senderId);
+      if (!event.isGroup) {
+        // a private `command for another plugin (a secret throw, a hidden prank): answered straight away
+        const said = String(event.content ?? event.body ?? "");
+        if (!who || gate.isIgnored(who)) return;
+        if (!/^\s*`[a-z]/i.test(said)) {
+          // private lines count against the same flood limits as the channel's
+          const gd = said.trimStart().startsWith("/") ? null : guard?.inbound({ chan: `@${who}`, nick: who, isOwner: isOwnerMask(senderId) });
+          if (gd && !gd.ok) { log.info?.(`${ID}: hold ${who} (private): ${gd.reason}`); return { handled: true }; }
+          return;
+        }
+        const r = await passThrough({ chan: who, nick: who, senderId, text: said, botNick: nick });
+        if (r?.reply) { log.info?.(`${ID}: private command from ${who} answered by ${r.id}`); return { handled: true, text: r.reply }; }
+        return r?.silent ? { handled: true } : undefined;
+      }
       const chan = chanOf(ctx?.conversationId) || chanOf(event.sessionKey) || chanOf(ctx?.sessionKey) || "#?";
       const text = String(event.content ?? event.body ?? "");
       const key = event.sessionKey ?? ctx?.sessionKey ?? chan;
@@ -708,7 +736,8 @@ export default definePluginEntry({
           if (on(chan, "karma")) chanlog.karmaFromLine({ giver: who, text, botNick: nick });
           if (on(chan, "log")) chanlog.add({ chan, nick: who, text });
           // only when they are really around: not on an away/back auto-message or an "afk"/"night all" line
-          if (on(chan, "tells") && chanlog.hasTells(who) && !notReallyAround(text)) {
+          if (on(chan, "tells") && chanlog.hasTells(who) && !notReallyAround(text)
+            && !quiet.blocks({ chan, isOwner: owner, isOp: presence.isOp(chan, who) })) { // (not in quiet mode: it'd be held back and lost)
             if (!deliveries.has(low(chan))) deliveries.set(low(chan), []);
             deliveries.get(low(chan)).push({ nick: who, tells: chanlog.takeTells(who) });
           }
@@ -759,10 +788,12 @@ export default definePluginEntry({
       let followup = Boolean(d.followup);
       // Game answers, votes and the like get their plugin's note even when the line would have
       // passed anyway, so "happy" during a word game is a guess, not small talk.
-      const pass = !ignored && !isCommand ? await passThrough({ chan, nick: who, senderId, text, botNick: nick }) : null;
+      // (in quiet mode nothing gets played: the move would count without anyone hearing about it)
+      const hushed = !isCommand && quiet.blocks({ chan, isOwner: owner, isOp: presence.isOp(chan, who) });
+      const pass = !ignored && !isCommand && !hushed ? await passThrough({ chan, nick: who, senderId, text, botNick: nick }) : null;
       if (!d.pass) {
         if (!pass) {
-          if (d.logged || !ignored) log.info?.(`${ID}: skip ${who}: ${d.reason}: ${JSON.stringify(text.slice(0, 160))}`); // every dropped line except from ignored nicks
+          if (d.logged || !ignored) log.info?.(`${ID}: skip ${who}: ${d.reason}: ${logged(who, text.slice(0, 160))}`); // every dropped line except from ignored nicks
           // the bot didn't get it, so Honcho won't either unless it's sent here
           if (feed && who && !ignored && !isCommand && !optedOut(who) && /^[#&]/.test(chan) && on(chan, "log")) {
             const peerId = peers.desired(senderId);
@@ -770,12 +801,12 @@ export default definePluginEntry({
           }
           return { handled: true };
         }
-        log.info?.(`${ID}: dispatch ${who} let through by ${pass.id}: ${JSON.stringify(text.slice(0, 120))}`);
+        log.info?.(`${ID}: dispatch ${who} let through by ${pass.id}: ${logged(who, text.slice(0, 120))}`);
       } else if (pass && followup) {
         // a game line isn't a follow-up: no "is this for you?" doubt, and the follow-up slot is given back
         followup = false;
         gate.onSilence(who);
-        log.info?.(`${ID}: dispatch ${who} as ${pass.id} (not a follow-up): ${JSON.stringify(text.slice(0, 120))}`);
+        log.info?.(`${ID}: dispatch ${who} as ${pass.id} (not a follow-up): ${logged(who, text.slice(0, 120))}`);
       }
       if (pass) note = pass.note;
       if (sentMore) note = `${note ? `${note}\n\n` : ""}[more] The next part of your previous answer was just sent to the channel, so don't repeat it; answer only the new part of their message.`;
@@ -819,11 +850,11 @@ export default definePluginEntry({
             const peerId = peers.desired(senderId);
             if (peerId) feed.add({ chan, peerId, nick: who, text });
           }
-          log.info?.(`${ID}: ${b.action === "fold" ? "folded" : "held as background"} ${who}'s quick second line: ${JSON.stringify(text.slice(0, 160))}`);
+          log.info?.(`${ID}: ${b.action === "fold" ? "folded" : "held as background"} ${who}'s quick second line: ${logged(who, text.slice(0, 160))}`);
           return { handled: true };
         }
       }
-      if (d.pass && !(pass && d.followup)) log.info?.(`${ID}: dispatch ${who} ${d.direct ? "direct" : d.reason}: ${JSON.stringify(text.slice(0, 200))}`);
+      if (d.pass && !(pass && d.followup)) log.info?.(`${ID}: dispatch ${who} ${d.direct ? "direct" : d.reason}: ${logged(who, text.slice(0, 200))}`);
       lastAsker.set(low(chan), who);
       if (!pending.has(key)) pending.set(key, []);
       const item = { nick: who, followup, last: Boolean(followup && d.last), chan, note };
