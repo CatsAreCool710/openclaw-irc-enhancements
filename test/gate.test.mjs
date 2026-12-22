@@ -55,7 +55,7 @@ for (let i = 1; i <= 4; i++) {
 }
 let d = send(g, "alice", "Hahahaha.");
 ok(!d.pass && d.reason.startsWith("follow-up limit"), "5th line held: limit");
-g.onSilence("alice");
+g.onSilence("alice", "#c");
 ok(send(g, "alice", "one more").pass, "NO_REPLY gives a slot back");
 send(g, "alice", "Echo: reset");
 ok(send(g, "alice", "after reset").pass, "naming the bot resets the count");
@@ -68,7 +68,7 @@ ok(!send(g, "alice", "late", 121).pass, "window expires after 120s");
 console.log("interruption rule (when enabled): reactions and capped lines don't count");
 g = new IrcFollowupGate(cfg);
 send(g, "carol", "Echo: hi"); reply(g, "hey Caro");
-send(g, "alice", "Echo: hi"); g.followup.get("alice").n = 4;
+send(g, "alice", "Echo: hi"); g.followup.get("#c\u0000alice").n = 4;
 send(g, "alice", "Hahahaha.");
 ok(send(g, "carol", "yay i'm special").pass, "carol's follow-up passes after alice's capped laugh");
 g = new IrcFollowupGate(cfg); send(g, "carol", "Echo: hi"); reply(g, "hey Caro");

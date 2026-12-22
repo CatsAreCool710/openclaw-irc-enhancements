@@ -1,0 +1,25 @@
+// Who can see which channel's lines, and one memory profile per nick
+import fs from "node:fs"; import os from "node:os"; import path from "node:path";
+import { ChannelLog } from "../lib/chanlog.js";
+import { PeerSync, peerIdFor } from "../lib/peers.js";
+let fails = 0; const ok = (c, m) => { console.log(`${c ? "  OK" : "  BAD"} ${m}`); if (!c) fails++; };
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "scope-"));
+const L = new ChannelLog({ dir, logDays: 30 });
+L.add({ chan: "#Pond", nick: "amy", text: "the frogs are loud tonight, see https://example.com/frogs" });
+L.add({ chan: "#staff", nick: "amy", text: "the secret meeting is on thursday https://example.com/secret" });
+ok(/frogs/.test(L.seen("amy", "#pond").text) && !/secret/.test(L.seen("amy", "#pond").text), "seen: only this channel's last line");
+ok(/secret/.test(L.seen("amy").text), "seen: everywhere when no channel is given (owners, in private)");
+ok(!L.seen("amy", []).found && !L.search({ query: "secret", chan: [] }).text.includes("thursday"), "in none of the channels: nothing");
+ok(!/secret/.test(L.about({ nick: "amy", chan: "#pond" }).text), "about: only this channel");
+ok(L.allLinks({ chan: ["#pond"] }).length === 1 && L.allLinks().length === 2, "links: a list of channels works");
+const f = path.join(dir, "peers.json");
+fs.writeFileSync(f, JSON.stringify({ peers: { "sam[!a@h1": "irc-sam_" } }));
+const P = new PeerSync({ file: f, ownerMasks: ["Boss!b@home"] });
+P.ensure(["sam|!b@h2", "sam[!a@h9", "sam|!c@h3", "Boss2!x@y", "Boss!b@home", "boss!evil@z"]);
+const m = P.read().peers;
+ok(m["sam[!a@h9"] === "irc-sam_", "a nick keeps the profile it has");
+ok(m["sam|!b@h2"] !== "irc-sam_" && m["sam|!b@h2"] === m["sam|!c@h3"], "a look-alike nick gets its own, the same one each time");
+ok(m["Boss!b@home"] === peerIdFor("boss") && m["boss!evil@z"] === undefined, "owner masks as before");
+ok(!P.peerIdsOf("sam|").includes("irc-sam_") && !P.peerIdsOf("sam]").includes("irc-sam_"), "forgetting one never touches the other's profile");
+fs.rmSync(dir, { recursive: true, force: true });
+console.log(fails ? `${fails} FAILED` : "all scope tests passed"); process.exit(fails ? 1 : 0);

@@ -19,8 +19,15 @@ ok(!B.set({ nick: "bob", date: "march 14", by: "alice" }).ok, "can't set someone
 ok(B.set({ date: "March 14", by: "alice" }).ok && B.set({ date: "March 14", by: "dave", timeZone: "Europe/London" }).ok, "set own (with zone)");
 const d1 = B.due();
 ok(d1.length === 1 && d1[0].nick === "dave" && d1[0].text.includes("dave"), "London is past 9am, Alaska isn't yet");
+ok(B.due().length === 0, "handed out once, not again while it's being sent");
+B.greeted(d1[0]);
+ok(B.set({ date: "March 14", by: "dave" }).ok, "sets it again");
 t += 3 * 3_600_000;
-ok(B.due().map((x) => x.nick).join() === "alice", "Alaska greeted at 9am local");
+const d2 = B.due();
+ok(d2.map((x) => x.nick).join() === "alice", "the far-west zone greeted at 9am local, and setting it again earns no second greeting");
+t += 11 * 60_000;
+ok(B.due().map((x) => x.nick).join() === "alice", "one that never went out is tried again");
+B.greeted(d2[0]); t += 11 * 60_000;
 ok(B.due().length === 0, "only once per year");
 ok(B.upcoming({ days: 400 }).message.includes("alice today"), "upcoming");
 
