@@ -522,7 +522,11 @@ export default definePluginEntry({
     globalThis[Symbol.for("openclaw.irc-enhancements.optedOut")] = (n) => optedOut(n);
     // the IRC plugin's dm-guests patch asks: may this nick message me privately? Yes when they're in
     // one of my channels right now and not ignored (config dmGuests: false turns it off)
-    globalThis[Symbol.for("openclaw.irc-enhancements.dmGuest")] = (n) => cfg.dmGuests !== false && Boolean(n) && !gate.isIgnored(n) && !guard?.isBlocked?.(n) && botChannels().some((ch) => presence.isHere(ch, n));
+    globalThis[Symbol.for("openclaw.irc-enhancements.dmGuest")] = (n) => {
+      // an owner's nick on a connection that isn't theirs would land in that owner's own private chat
+      if (n && ownerNick(n)) { log.warn?.(`${ID}: private message from ${n} refused: an owner's nick, from an address that isn't on the owner list`); return false; }
+      return cfg.dmGuests !== false && Boolean(n) && !gate.isIgnored(n) && !guard?.isBlocked?.(n) && botChannels().some((ch) => presence.isHere(ch, n));
+    };
     // a local OpenClaw patch that didn't take (an update moved what it changes) only shows in a log
     // nobody reads: said once at startup, in the log and to reportTo
     setTimeout(() => {
