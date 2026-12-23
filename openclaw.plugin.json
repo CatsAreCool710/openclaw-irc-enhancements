@@ -106,6 +106,14 @@
       "dropDuplicates": {
         "type": "boolean"
       },
+      "endearments": {
+        "type": "object",
+        "description": "Pet names (love, hun, sweetie) only for these people: the model is reminded of that each turn, and to be snarky with everyone else (off unless set)",
+        "additionalProperties": false,
+        "properties": {
+          "only": { "type": "array", "items": { "type": "string" }, "description": "Nicks and nicknames that may get one" }
+        }
+      },
       "dropMaintenanceNotices": {
         "type": "boolean"
       },

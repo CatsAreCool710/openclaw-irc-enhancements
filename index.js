@@ -39,6 +39,7 @@ import { liveApi } from "./lib/live.js";
 import { lineParts, splitChatty, splitGameLine, splitStory, typingDelayMs } from "./lib/split.js";
 import { slapNote, SlapLimit, SLAP_RE } from "./lib/slap.js";
 import { sampleLines } from "./lib/samples.js";
+import { makeEndearments } from "./lib/endearments.js";
 import { chanFor, privateWith, isOwner as ownerOf, IRC_FOLLOWUP_PASS as PASS, HELPER_SEND } from "./lib/util.js";
 
 export { PASS };
@@ -917,6 +918,8 @@ export default definePluginEntry({
     const nudgedAt = new Map();
     const nudgeRuns = new Map();
     const nudgeGapMs = (Number(cfg.nudgeGapMinutes) || 20) * 60_000;
+    // pet names only for the people config names (endearments: { only: ["nick"] })
+    const pets = Array.isArray(cfg.endearments?.only) && cfg.endearments.only.length ? makeEndearments(cfg.endearments) : null;
     api.on("before_prompt_build", (event, ctx) => {
       if ((ctx?.channel ?? ctx?.messageProvider) !== CHANNEL) return;
       const key = ctx?.sessionKey;
@@ -954,6 +957,7 @@ export default definePluginEntry({
         }
         if (ctx?.runId) runs.set(ctx.runId, { followupNicks: names, chan });
       }
+      if (pets && items.length) { const tn = pets.note([...new Set(items.map((i) => i.nick).filter(Boolean))]); if (tn) parts.push(tn); } // last, where it's heeded most
       return parts.length ? { appendContext: parts.join("\n\n") } : undefined;
     });
 
