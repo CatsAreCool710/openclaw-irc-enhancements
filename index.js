@@ -38,6 +38,7 @@ import { MoreBuffer } from "./lib/more.js";
 import { liveApi } from "./lib/live.js";
 import { lineParts, splitChatty, splitGameLine, splitStory, typingDelayMs } from "./lib/split.js";
 import { slapNote, SlapLimit, SLAP_RE } from "./lib/slap.js";
+import { sampleLines } from "./lib/samples.js";
 import { chanFor, privateWith, isOwner as ownerOf, IRC_FOLLOWUP_PASS as PASS, HELPER_SEND } from "./lib/util.js";
 
 export { PASS };
@@ -524,6 +525,8 @@ export default definePluginEntry({
     globalThis[Symbol.for("openclaw.irc-enhancements.people")] = {
       here: (chan, n) => presence.isHere(chan, n),
       seen: (chan, n) => Boolean(chanlog?.lastSaidAt(n, chan)),
+      // how they talk: a few of their own lines from there, for an impression ({ nick, lines } or null)
+      sample: (chan, n, o) => (chanlog ? sampleLines(chanlog.lines, n, chan, o) : null),
     };
     // greetings on join, for a command of its own: each person's own switch and note
     globalThis[Symbol.for("openclaw.irc-enhancements.greeter")] = {

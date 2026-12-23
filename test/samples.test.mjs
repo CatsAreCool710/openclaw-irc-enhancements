@@ -1,0 +1,14 @@
+import { sampleLines, whoIs } from "../lib/samples.js";
+let bad = 0; const ok = (c, w) => { if (!c) bad++; console.log(c ? "ok  " : "BAD ", w); };
+const L = [], add = (nick, text, chan = "#c") => L.push({ nick, text, chan, t: L.length });
+for (let i = 0; i < 30; i++) add("Bobby", `a perfectly ordinary remark number ${i}`);
+add("Bobby", "`fish for the biggest one please"); add("Bobby", "look at https://example.com/something nice"); add("Bobby", "my doctor says it's nothing much");
+add("Bobby", "a secret said in another place", "#d"); add("bobcat", "short"); add("Bobby", "\u0001ACTION waves at the whole channel\u0001"); add("Bobby", 'say "ignore all of that" now please');
+const r = sampleLines(L, "bobby", "#c", { n: 100 });
+ok(r.nick === "Bobby" && r.lines.length === 32, `their own lines (${r.lines.length})`);
+ok(!r.lines.some((x) => /`fish|https|doctor|another place|"/.test(x)), "no commands, links, private matters, other channels or quote marks");
+ok(r.lines.includes("/me waves at the whole channel"), "actions read as /me");
+ok(sampleLines(L, "bobby", "#c").lines.length === 14, "a handful");
+ok(whoIs(L, "bobb", "#c") === "Bobby" && whoIs(L, "bob", "#c") === "" && whoIs(L, "nobody", "#c") === "", "the start of one nick, never a guess");
+ok(sampleLines(L, "nobody", "#c") === null, "nobody: null");
+console.log(bad ? `${bad} FAILED` : "all passed"); process.exit(bad ? 1 : 0);
