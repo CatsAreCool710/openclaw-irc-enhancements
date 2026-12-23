@@ -957,7 +957,7 @@ export default definePluginEntry({
         }
         if (ctx?.runId) runs.set(ctx.runId, { followupNicks: names, chan });
       }
-      if (pets && items.length) { const tn = pets.note([...new Set(items.map((i) => i.nick).filter(Boolean))]); if (tn) parts.push(tn); } // last, where it's heeded most
+      if (pets) { const tn = pets.note([...new Set((items.length ? items.map((i) => i.nick) : [privateWith({ sessionKey: ctx?.sessionKey })]).filter(Boolean))]); if (tn) parts.push(tn); } // last, where it's heeded most
       return parts.length ? { appendContext: parts.join("\n\n") } : undefined;
     });
 
@@ -1151,9 +1151,9 @@ export default definePluginEntry({
         { name: "irc_catchup", description: "What did I miss? Channel lines since the asker was last around (or the last N hours), with how to tell them.",
           parameters: p0({ hours: { type: "number" } }),
           async execute(_id, p) { return say(chanlog.catchup({ nick: from, hours: p?.hours, chan, style: cfg.catchupStyle ?? "tabloid" }).text); } },
-        { name: "irc_tell", description: "Leave a message for someone; you'll be prompted to deliver it when they next speak.",
+        { name: "irc_tell", description: "Leave a message for someone; you'll be prompted to deliver it when they next speak in the channel, where everyone sees it (tell whoever asks in private).",
           parameters: p0({ to: { type: "string" }, message: { type: "string" } }, ["to", "message"]),
-          async execute(_id, p) { return optedOut(p?.to) ? say(`${p?.to} opted out of being remembered, so I can't hold messages for them.`) : out(chanlog.addTell({ from, to: String(p?.to ?? ""), message: p?.message })); } },
+          async execute(_id, p) { return optedOut(p?.to) ? say(`${p?.to} opted out of being remembered, so I can't hold messages for them.`) : out(chanlog.addTell({ from, to: String(p?.to ?? ""), message: p?.message, dm: Boolean(dm) })); } },
         { name: "irc_quote_add", description: "Add a line someone really said to the quote book (their nick and a few words).",
           parameters: p0({ nick: { type: "string" }, words: { type: "string" } }, ["nick", "words"]),
           async execute(_id, p) { return out(chanlog.addQuote({ nick: String(p?.nick ?? ""), words: p?.words, addedBy: from, chan: scope() })); } },
