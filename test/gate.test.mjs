@@ -215,5 +215,12 @@ console.log("hush");
   ok(!send(g3, "dane", "hush").hush, "'hush' long after the bot spoke, to nobody in particular, isn't for the bot");
 }
 
+{
+  const q = new IrcFollowupGate({ nick: "Juniper", ignoredNicks: ["Dubbo*", "asterisk", "Espresso"] });
+  q.peopleIn = () => ["Juniper", "dave", "Quietbob", "Dubbo"];
+  let t = 1_000_000; const line = (text) => { t += 1000; q.inbound({ nick: "dave", senderId: "dave!d@h", chan: "#q", text: "Juniper: hi", now: t }); return q.inbound({ nick: "dave", senderId: "dave!d@h", chan: "#q", text, now: t + 500 }); };
+  for (const s of ["What's the latest anyway Dubbo", "thanks dubbo, that helps, dubbo", "Lol. Earth to Dubbo", "Dubbo what time is it?", "nice one Quietbob!", "dubbo: hello"]) ok(!line(s).pass, `for a quiet or ignored nick: ${s}`);
+  for (const s of ["I need an espresso", "I installed asterisk", "what do you think about Dubbo", "I need an Espresso", "is that the latest?", "did Dubbo say that?"]) ok(line(s).pass, `still a follow-up: ${s}`);
+}
 console.log(fails ? `\n${fails} FAILED` : "\nall passed");
 process.exit(fails ? 1 : 0);

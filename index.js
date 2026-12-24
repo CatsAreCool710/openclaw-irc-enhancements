@@ -195,6 +195,7 @@ export default definePluginEntry({
     const nsPass = (() => { try { return H.nickservPasswordFile ? fs.readFileSync(String(H.nickservPasswordFile).replace(/^~(?=[/]|$)/, os.homedir()), "utf8").trim() : undefined; } catch { return undefined; } })();
     const presence = new Presence({ file: path.join(dir, "presence.json") });
     presence.optedOut = gate.optedOut = optedOut;
+    gate.peopleIn = (chan) => { presence.refresh(); return [...(presence.chans.get(String(chan ?? "").toLowerCase())?.members.values() ?? [])].map((m) => m.nick); };
     const greeter = new Greeter({ file: path.join(dir, "greet.json"), minAwayHours: cfg.greet?.minAwayHours, perPersonHours: cfg.greet?.perPersonHours });
     let client = null, idleTimer = null;
     // A plugin reload must not leave the previous helper connection running.
