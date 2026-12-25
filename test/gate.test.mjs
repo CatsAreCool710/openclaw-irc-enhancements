@@ -81,6 +81,12 @@ g = new IrcFollowupGate({ ...cfg, interruptSeconds: 0 }); send(g, "carol", "Echo
 send(g, "dave", "anyone seen my keys");
 ok(send(g, "carol", "yay").pass, "interruptSeconds 0 turns the rule off");
 ok(DEFAULTS.interruptSeconds === 0, "the rule is off by default");
+g = new IrcFollowupGate({ ...cfg, interruptSeconds: 60 }); send(g, "carol", "Echo: hi"); send(g, "dave", "my watch can't run Go code"); reply(g, "hey Caro");
+ok(send(g, "carol", "glad it works").pass, "somebody speaking while the bot was typing is no interruption");
+send(g, "dave", "the rewrite took less time than the first version"); 
+ok(!send(g, "carol", "well it would, the first version had the logic sorted").pass, "answering the person who just spoke isn't talking to the bot");
+send(g, "dave", "it runs on the watch too"); ok(send(g, "carol", "no way Echo I totally did").pass, "a line with the bot's name in it still gets through");
+ok(g.isHush("no Echo shoosh"), "'no <bot> shoosh' is a hush");
 
 console.log("address vs mention");
 for (const [line, want] of [

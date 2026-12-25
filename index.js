@@ -932,6 +932,7 @@ export default definePluginEntry({
       if (instr) parts.push(`[${chan} instructions] ${instr}`);
       const topic = presence.topicOf(chan);
       if (topic) parts.push(`[${chan}] Topic: ${topic}`);
+      parts.push(`[local time] Your own date (not necessarily theirs): ${new Date().toLocaleDateString("en-US", { timeZone: cfg.timeZone || undefined, weekday: "long", month: "long", day: "numeric", year: "numeric" })}`);
       const zoned = [...new Set(items.map((i) => i.nick))].filter((n) => zoneOf(n));
       if (zoned.length) parts.push(`[local time] ${zoned.map((n) => `${n}: ${localTime(zoneOf(n))} (${zoneOf(n)})`).join("; ")}`);
       const missed = chan ? gate.takeMissed(chan) : [];
