@@ -908,7 +908,7 @@ export default definePluginEntry({
       if (d.pass && !(pass && d.followup)) log.info?.(`${ID}: dispatch ${who} ${d.direct ? "direct" : d.reason}: ${logged(who, text.slice(0, 200))}`);
       lastAsker.set(low(chan), who);
       if (!pending.has(key)) pending.set(key, []);
-      const item = { nick: who, followup, last: Boolean(followup && d.last), chan, note };
+      const item = { nick: who, followup, last: Boolean(followup && d.last), chan, note, named: d.reason === "named" && !pass && !isCommand && !note };
       pending.get(key).push(item);
       if (!pass && !isCommand) bursts.started({ chan, nick: who, now: Date.now(), data: { key, item } });
       return undefined;
@@ -943,6 +943,8 @@ export default definePluginEntry({
       // kept until a reply really goes out (message_sending below): a failed or silent turn loses nothing
       if (dl.length) passingOn.set(low(chan), { runId: ctx?.runId ?? null, at: Date.now(), list: dl.flatMap((d) => d.tells) });
       for (const dv of dl) parts.push(`[messages for ${dv.nick}] Pass these on to ${dv.nick} now, in your own voice, saying who each is from:\n` + dv.tells.map((x) => `- from ${x.from} (${x.when}): ${x.msg}`).join("\n"));
+      const named = [...new Set(items.filter((i) => i.named).map((i) => i.nick))];
+      if (named.length) parts.push(`[follow-up] ${named.join(" and ")} said your name, so this one is for you: answer it.`);
       const fu = items.filter((i) => i.followup);
       if (fu.length) {
         const names = [...new Set(fu.map((i) => i.nick))];
