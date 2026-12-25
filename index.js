@@ -15,7 +15,7 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { isSlash, IrcFollowupGate, sanitizeReply, stripNameNudge } from "./lib/gate.js";
 import { ChannelLog, notReallyAround } from "./lib/chanlog.js";
-import { isMaintenanceNotice, isSilenceLeak, stripReasoningLeak, stripToolMarkup } from "./lib/notices.js";
+import { isMaintenanceNotice, isSilenceLeak, isStockRefusal, stripReasoningLeak, stripToolMarkup } from "./lib/notices.js";
 import { Bursts } from "./lib/burst.js";
 import { LinkVectors } from "./lib/linkvec.js";
 import { Reminders } from "./lib/reminders.js";
@@ -990,6 +990,14 @@ export default definePluginEntry({
       passingOn.delete(low(chan));
       if (Date.now() - w.at < 5 * 60_000) chanlog?.dropTells(w.list);
     }
+    // the game text a reply was carrying, when the reply itself can't be used ("" when there wasn't any)
+    const gameTextFor = (o) => {
+      const fixers = globalThis[OUTGOING_FIXERS];
+      if (fixers instanceof Map) for (const [id, fn] of fixers) {
+        try { const t = fn.gameText?.(o); if (t) return String(t); } catch (e) { log.warn?.(`${ID}: ${id} couldn't give its game text: ${e}`); }
+      }
+      return "";
+    };
     api.on("message_sending", (event, ctx) => {
       if (ctx?.channelId !== CHANNEL) return;
       const chan = chanOf(event.to);
@@ -997,7 +1005,15 @@ export default definePluginEntry({
       const leak = stripReasoningLeak(event.content);
       if (leak.leaked) {
         log.warn?.(`${ID}: removed reasoning from a reply to ${event.to}${leak.text ? "" : " (nothing left to send)"}: "${String(event.content).slice(0, 160)}"`);
-        if (!leak.text) return { cancel: true, cancelReason: "reasoning in the reply" };
+        if (!leak.text) {
+          // a game's result was in that reply: the result still goes out, by itself
+          leak.text = gameTextFor({ chan, to: event.to, runId: ctx?.runId });
+          if (!leak.text) return { cancel: true, cancelReason: "reasoning in the reply" };
+        }
+      } else if (isStockRefusal(leak.text)) {
+        log.warn?.(`${ID}: dropped a stock refusal to ${event.to}: "${leak.text}"`);
+        leak.text = gameTextFor({ chan, to: event.to, runId: ctx?.runId });
+        if (!leak.text) return { cancel: true, cancelReason: "stock refusal" };
       }
       // a reply that says NO_REPLY anywhere was meant to be silence: send nothing
       if (isSilenceLeak(leak.text)) {

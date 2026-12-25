@@ -1,4 +1,4 @@
-import { stripToolMarkup, isMaintenanceNotice, isSilenceLeak, stripReasoningLeak } from "../lib/notices.js";
+import { stripToolMarkup, isMaintenanceNotice, isSilenceLeak, isStockRefusal, stripReasoningLeak } from "../lib/notices.js";
 
 let fails = 0;
 const ok = (c, l) => { console.log(`  ${c ? "OK " : "BAD"} ${l}`); if (!c) fails++; };
@@ -36,6 +36,12 @@ console.log("reasoning written into the reply");
   ok(a.leaked && a.text.startsWith("Well, Ohio's clearly never heard") && !/I should|their energy/.test(a.text), `kept only the reply: ${a.text.slice(0, 70)}`);
   const b = stripReasoningLeak(leaks[1].replace(/^NO_REPLY\s*/, ""));
   ok(b.leaked && b.text.startsWith("I thought my internal monologue was working fine!") && !/SOUL/.test(b.text), `kept only the reply: ${b.text.slice(0, 70)}`);
+  for (const t of ["I need to provide a response to the user's message. Let me analyze what happened: Sam typed `petname Riff to Gus` and the game command executed. I need to: Tell it in my own words",
+    "Okay, let me think through what happened here.", "We need to respond to the user in one line.", "The user typed `fish`. I should tell the result."])
+    ok(stripReasoningLeak(t).leaked && stripReasoningLeak(t).text === "", `a plan, all of it: ${t.slice(0, 40)}`);
+  for (const t of ["I need to give my message bottle back to the sea.", "Let me think about it, sam. No.", "I need to reply to my fan mail, so make it quick.", "The user's message box in that app is at the bottom, and Enter sends it.", "I'm sorry, but I can't respond to that with a straight face, sam."])
+    ok(!stripReasoningLeak(t).leaked && !isStockRefusal(t), `kept: ${t}`);
+  ok(isStockRefusal("I'm sorry, but I cannot provide a response to this message.") && isStockRefusal("I am unable to respond to this request."), "a stock refusal");
   const c = stripReasoningLeak("This is a follow-up from sam. I should reply with a brief joke, matching their vibe.");
   ok(c.leaked && c.text === "", "all thinking, no reply: nothing to send");
   for (const t of ["I should check the docs on that, boss.", "They're saying snow by Friday, so I should reply to the landlord.",
